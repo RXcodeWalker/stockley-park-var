@@ -1,0 +1,81 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #06080d;
+    color: #f1f5f9;
+    overflow: hidden;
+  }
+}
+
+/* Custom broadcast VOR scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0a0f18;
+}
+::-webkit-scrollbar-thumb {
+  background: #243248;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #334868;
+}
+
+/* Subtle CRT / broadcast scanlines overlay for monitors */
+.vor-scanlines {
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0) 0px,
+    rgba(255, 255, 255, 0) 2px,
+    rgba(0, 0, 0, 0.14) 3px,
+    rgba(0, 0, 0, 0.14) 4px
+  );
+  pointer-events: none;
+}
+
+.vor-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(31, 43, 62, 0.28) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(31, 43, 62, 0.28) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* Range slider styling for EVS scrubber */
+input[type='range'].vor-scrubber {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+input[type='range'].vor-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 22px;
+  border-radius: 2px;
+  background: #00e5ff;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 10px rgba(0, 229, 255, 0.85);
+}
+input[type='range'].vor-scrubber::-moz-range-thumb {
+  width: 14px;
+  height: 22px;
+  border-radius: 2px;
+  background: #00e5ff;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 10px rgba(0, 229, 255, 0.85);
+}

@@ -1,0 +1,693 @@
+import * as THREE from 'three';
+import { KitStyle, PITCH } from '../types/var';
+
+const textureCache = new Map<string, THREE.CanvasTexture>();
+
+function createCanvas(width: number, height: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  return canvas;
+}
+
+function hash2d(x: number, y: number): number {
+  const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
+function configureTexture(
+  canvas: HTMLCanvasElement,
+  colorSpace: THREE.ColorSpace,
+  anisotropy = 8
+): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = colorSpace;
+  tex.anisotropy = anisotropy;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean;
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return [255, 255, 255];
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function getRelativeLuminance(hex: string): number {
+  const [r, g, b] = hexToRgb(hex).map((v) => v / 255);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/**
+ * High-resolution 2048x1024 procedural FIFA pitch diffuse map.
+ * PlaneGeometry(105, 68) rotated -PI/2 around X maps:
+ * - canvas X [0..W] -> world X [-52.5..+52.5]
+ * - canvas Y [0..H] -> world Z [-34.0..+34.0]
+ */
+export function createPitchDiffuseTexture(): THREE.CanvasTexture {
+  const key = 'pitch_diffuse_2048x1024_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 2048;
+  const H = 1024;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  // 1. Procedural mowed stripe base + turf blade micro-noise via ImageData
+  const img = ctx.createImageData(W, H);
+  const data = img.data;
+  const stripeCountX = 20; // 5.25m stripes -> exact split on halfway line
+  const stripeCountZ = 14;
+
+  for (let py = 0; py < H; py++) {
+    const zNorm = py / H;
+    const worldZ = (zNorm - 0.5) * PITCH.WIDTH;
+    const zBand = Math.floor(zNorm * stripeCountZ) % 2;
+
+    for (let px = 0; px < W; px++) {
+      const xNorm = px / W;
+      const worldX = (xNorm - 0.5) * PITCH.LENGTH;
+      const xBand = Math.floor(xNorm * stripeCountX) % 2;
+
+      // Rich Premier League turf greens (two-tone directional mow)
+      let r = xBand === 0 ? 31 : 39;
+      let g = xBand === 0 ? 108 : 126;
+      let b = xBand === 0 ? 46 : 54;
+
+      // Subtle cross-cut weave
+      if (zBand === 1) {
+        r += 2;
+        g += 4;
+        b += 2;
+      }
+
+      // Fine grass blade noise
+      const n1 = hash2d(px * 0.73, py * 0.73);
+      const n2 = hash2d(Math.floor(px * 0.25), Math.floor(py * 0.25));
+      const grain = (n1 - 0.5) * 14 + (n2 - 0.5) * 8;
+      r += grain * 0.45;
+      g += grain;
+      b += grain * 0.4;
+
+      // Subtle wear near goalmouths (x = ±49.8, z = 0) & penalty spots (x = ±41.5, z = 0)
+      const absX = Math.abs(worldX);
+      const absZ = Math.abs(worldZ);
+      const goalMouthDist = Math.hypot((absX - 50.6) * 0.75, absZ * 0.55);
+      const penSpotDist = Math.hypot(absX - PITCH.RIGHT_PENALTY_SPOT_X, absZ);
+      const centerDist = Math.hypot(worldX, worldZ);
+
+      let wear = 0;
+      if (goalMouthDist < 2.6) {
+        wear = Math.max(wear, (1 - goalMouthDist / 2.6) * (0.42 + n2 * 0.25));
+      }
+      if (penSpotDist < 1.1) {
+        wear = Math.max(wear, (1 - penSpotDist / 1.1) * 0.24);
+      }
+      if (centerDist < 1.3) {
+        wear = Math.max(wear, (1 - centerDist / 1.3) * 0.14);
+      }
+
+      if (wear > 0) {
+        r = r * (1 - wear) + 92 * wear;
+        g = g * (1 - wear) + 84 * wear;
+        b = b * (1 - wear) + 52 * wear;
+      }
+
+      const idx = (py * W + px) * 4;
+      data[idx] = Math.max(0, Math.min(255, Math.round(r)));
+      data[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+      data[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // 2. Crisp FIFA White Pitch Markings in true meter coordinates
+  ctx.save();
+  ctx.scale(W / PITCH.LENGTH, H / PITCH.WIDTH);
+  ctx.translate(PITCH.HALF_LENGTH, PITCH.HALF_WIDTH);
+
+  const lw = PITCH.LINE_WIDTH; // 0.12m
+  const halfLw = lw * 0.5;
+  const maxLineX = PITCH.HALF_LENGTH - halfLw; // 52.44 -> outer edge exact 52.50
+  const maxLineZ = PITCH.HALF_WIDTH - halfLw; // 33.94 -> outer edge exact 34.00
+
+  ctx.strokeStyle = '#f3f7f4';
+  ctx.fillStyle = '#f3f7f4';
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'miter';
+  ctx.lineCap = 'butt';
+
+  // Touchlines & Goal lines (full perimeter inside 105x68 plane)
+  ctx.strokeRect(-maxLineX, -maxLineZ, maxLineX * 2, maxLineZ * 2);
+
+  // Halfway line
+  ctx.beginPath();
+  ctx.moveTo(0, -maxLineZ);
+  ctx.lineTo(0, maxLineZ);
+  ctx.stroke();
+
+  // Center circle (r = 9.15m) & Center spot
+  ctx.beginPath();
+  ctx.arc(0, 0, 9.15, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(0, 0, 0.22, 0, Math.PI * 2);
+  ctx.fill();
+
+  const arcTheta = Math.acos((PITCH.RIGHT_PENALTY_SPOT_X - PITCH.RIGHT_BOX_LINE_X) / 9.15);
+
+  // Draw symmetric penalty boxes, 6-yard boxes, spots, and D-arcs
+  for (const side of [-1, 1] as const) {
+    const goalLineCenterX = side * maxLineX;
+    const boxEdgeX = side * PITCH.RIGHT_BOX_LINE_X; // ±36.0 (spans 35.94..36.06)
+    const sixYardEdgeX = side * PITCH.RIGHT_SIX_YARD_X; // ±47.0
+    const penSpotX = side * PITCH.RIGHT_PENALTY_SPOT_X; // ±41.5
+
+    // 18-yard penalty area
+    ctx.beginPath();
+    ctx.moveTo(goalLineCenterX, -PITCH.RIGHT_BOX_HALF_Z);
+    ctx.lineTo(boxEdgeX, -PITCH.RIGHT_BOX_HALF_Z);
+    ctx.lineTo(boxEdgeX, PITCH.RIGHT_BOX_HALF_Z);
+    ctx.lineTo(goalLineCenterX, PITCH.RIGHT_BOX_HALF_Z);
+    ctx.stroke();
+
+    // 6-yard goal area
+    ctx.beginPath();
+    ctx.moveTo(goalLineCenterX, -PITCH.RIGHT_SIX_YARD_HALF_Z);
+    ctx.lineTo(sixYardEdgeX, -PITCH.RIGHT_SIX_YARD_HALF_Z);
+    ctx.lineTo(sixYardEdgeX, PITCH.RIGHT_SIX_YARD_HALF_Z);
+    ctx.lineTo(goalLineCenterX, PITCH.RIGHT_SIX_YARD_HALF_Z);
+    ctx.stroke();
+
+    // Penalty spot
+    ctx.beginPath();
+    ctx.arc(penSpotX, 0, 0.22, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Penalty arc (D) outside 18-yard line
+    ctx.beginPath();
+    if (side === 1) {
+      ctx.arc(penSpotX, 0, 9.15, Math.PI - arcTheta, Math.PI + arcTheta);
+    } else {
+      ctx.arc(penSpotX, 0, 9.15, -arcTheta, arcTheta);
+    }
+    ctx.stroke();
+  }
+
+  // 4 Corner arcs (r = 1.0m from corner intersection)
+  const cornerArcs: Array<[number, number, number, number]> = [
+    [-maxLineX, -maxLineZ, 0, Math.PI * 0.5],
+    [maxLineX, -maxLineZ, Math.PI * 0.5, Math.PI],
+    [maxLineX, maxLineZ, Math.PI, Math.PI * 1.5],
+    [-maxLineX, maxLineZ, Math.PI * 1.5, Math.PI * 2],
+  ];
+  for (const [cx, cz, startA, endA] of cornerArcs) {
+    ctx.beginPath();
+    ctx.arc(cx, cz, 1.0, startA, endA);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 16);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Dewy grass roughness map matching the mowed stripes and goalmouth wear.
+ */
+export function createPitchRoughnessTexture(): THREE.CanvasTexture {
+  const key = 'pitch_roughness_1024x512_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 1024;
+  const H = 512;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(W, H);
+  const data = img.data;
+  const stripeCountX = 20;
+
+  for (let py = 0; py < H; py++) {
+    const worldZ = (py / H - 0.5) * PITCH.WIDTH;
+    for (let px = 0; px < W; px++) {
+      const xNorm = px / W;
+      const worldX = (xNorm - 0.5) * PITCH.LENGTH;
+      const xBand = Math.floor(xNorm * stripeCountX) % 2;
+
+      // Directional mowed grass sheen difference
+      let rough = xBand === 0 ? 152 : 176; // ~0.59 vs ~0.69
+      const n = hash2d(px * 0.91, py * 0.91);
+      rough += (n - 0.5) * 26;
+
+      // Worn patches are duller / rougher
+      const goalMouthDist = Math.hypot((Math.abs(worldX) - 50.6) * 0.75, Math.abs(worldZ) * 0.55);
+      if (goalMouthDist < 2.6) {
+        const w = 1 - goalMouthDist / 2.6;
+        rough = rough * (1 - w * 0.65) + 225 * (w * 0.65);
+      }
+
+      const v = Math.max(100, Math.min(245, Math.round(rough)));
+      const idx = (py * W + px) * 4;
+      data[idx] = v;
+      data[idx + 1] = v;
+      data[idx + 2] = v;
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 8);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Modern 32-panel match football texture with dark/neon aerodynamic seams and micro-grain.
+ */
+export function createFootballTexture(): THREE.CanvasTexture {
+  const key = 'football_32panel_1024x512_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 1024;
+  const H = 512;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  // Pearlescent base gradient
+  const baseGrad = ctx.createLinearGradient(0, 0, 0, H);
+  baseGrad.addColorStop(0, '#f4f7fb');
+  baseGrad.addColorStop(0.5, '#ffffff');
+  baseGrad.addColorStop(1, '#eef2f7');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle dimple / micro-grain dots
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+  for (let y = 4; y < H; y += 8) {
+    const offset = (y / 8) % 2 === 0 ? 0 : 4;
+    for (let x = offset; x < W; x += 8) {
+      ctx.fillRect(x, y, 2, 2);
+    }
+  }
+
+  // Geometric Voronoi-like 32-panel pentagon/hexagon seam grid across equirectangular UV
+  const centers: Array<{ x: number; y: number; dark: boolean; accent?: string }> = [];
+  const rows = 4;
+  for (let r = 0; r < rows; r++) {
+    const cols = r === 0 || r === 3 ? 6 : 8;
+    const cy = ((r + 0.5) / rows) * H;
+    for (let c = 0; c < cols; c++) {
+      const shift = r % 2 === 1 ? 0.5 : 0;
+      const cx = (((c + shift) / cols) * W) % W;
+      const isDark = (r + c) % 2 === 0 && (r === 1 || r === 2 ? c % 2 === 0 : true);
+      centers.push({
+        x: cx,
+        y: cy,
+        dark: isDark && (r + c) % 3 === 0,
+        accent: (r + c) % 4 === 1 ? '#00e5ff' : (r + c) % 4 === 3 ? '#ff2e4c' : undefined,
+      });
+    }
+  }
+
+  // Draw crisp geometric star/pentagon panels & seam outlines
+  for (let i = 0; i < centers.length; i++) {
+    const p = centers[i];
+    const sides = p.dark ? 5 : 6;
+    const radius = p.dark ? 54 : 62;
+
+    for (const wrapOffset of [-W, 0, W]) {
+      const cx = p.x + wrapOffset;
+      if (cx < -100 || cx > W + 100) continue;
+
+      ctx.beginPath();
+      for (let s = 0; s < sides; s++) {
+        const a = (s / sides) * Math.PI * 2 - Math.PI / 2;
+        const vx = cx + Math.cos(a) * radius * 1.12;
+        const vy = p.y + Math.sin(a) * radius * 0.88;
+        if (s === 0) ctx.moveTo(vx, vy);
+        else ctx.lineTo(vx, vy);
+      }
+      ctx.closePath();
+
+      if (p.dark) {
+        const panelGrad = ctx.createRadialGradient(cx, p.y, 4, cx, p.y, radius);
+        panelGrad.addColorStop(0, '#1e293b');
+        panelGrad.addColorStop(1, '#0b1220');
+        ctx.fillStyle = panelGrad;
+        ctx.fill();
+      } else if (p.accent) {
+        ctx.strokeStyle = p.accent;
+        ctx.lineWidth = 4;
+        ctx.stroke();
+      }
+
+      // Thermal bonded dark panel seam
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+    }
+  }
+
+  // High-visibility match ball velocity chevrons around equator
+  for (let i = 0; i < 6; i++) {
+    const cx = (i / 6) * W + 85;
+    ctx.strokeStyle = i % 2 === 0 ? '#00e5ff' : '#ff2e4c';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(cx - 28, H * 0.44);
+    ctx.lineTo(cx, H * 0.5);
+    ctx.lineTo(cx - 28, H * 0.56);
+    ctx.stroke();
+  }
+
+  // Polar caps
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, W, 24);
+  ctx.fillRect(0, H - 24, W, 24);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Generates a CylinderGeometry-aligned torso jersey texture.
+ * CylinderGeometry UVs (thetaStart=0):
+ * - u = 0.00 / 1.00 -> +Z (Player Right)
+ * - u = 0.25 -> +X (Front Chest)
+ * - u = 0.50 -> -Z (Player Left)
+ * - u = 0.75 -> -X (Back Squad Number)
+ */
+export function createJerseyTexture(
+  kit: KitStyle,
+  number: number,
+  isKeeper = false
+): THREE.CanvasTexture {
+  const key = `jersey_${kit.primary}_${kit.secondary}_${kit.accent}_${kit.pattern}_${number}_${isKeeper ? 1 : 0}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 512;
+  const H = 512;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  // Base primary fabric
+  ctx.fillStyle = kit.primary;
+  ctx.fillRect(0, 0, W, H);
+
+  // Pattern rendering
+  if (kit.pattern === 'stripes') {
+    const stripeCount = 8;
+    const sw = W / stripeCount;
+    ctx.fillStyle = kit.secondary;
+    for (let i = 0; i < stripeCount; i += 2) {
+      ctx.fillRect(i * sw, 0, sw, H);
+    }
+    // Solid back panel behind squad number for authentic Premier League legibility
+    if (number > 0) {
+      ctx.fillStyle = kit.primary;
+      ctx.fillRect(W * 0.75 - 78, 86, 156, 290);
+      ctx.strokeStyle = kit.accent;
+      ctx.lineWidth = 4;
+      ctx.strokeRect(W * 0.75 - 78, 86, 156, 290);
+    }
+  } else if (kit.pattern === 'hoops') {
+    const hoopCount = 6;
+    const hh = H / hoopCount;
+    ctx.fillStyle = kit.secondary;
+    for (let i = 0; i < hoopCount; i += 2) {
+      ctx.fillRect(0, i * hh, W, hh);
+    }
+    if (number > 0) {
+      ctx.fillStyle = kit.primary;
+      ctx.fillRect(W * 0.75 - 74, 96, 148, 260);
+    }
+  } else if (kit.pattern === 'sash') {
+    ctx.save();
+    ctx.fillStyle = kit.secondary;
+    // Front sash across u = 0.25 (x = 128)
+    ctx.beginPath();
+    ctx.moveTo(45, 0);
+    ctx.lineTo(105, 0);
+    ctx.lineTo(220, H);
+    ctx.lineTo(160, H);
+    ctx.closePath();
+    ctx.fill();
+    // Back sash across u = 0.75 (x = 384)
+    ctx.beginPath();
+    ctx.moveTo(300, 0);
+    ctx.lineTo(360, 0);
+    ctx.lineTo(475, H);
+    ctx.lineTo(415, H);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  } else if (kit.pattern === 'sleeves') {
+    // Contrasting shoulder yoke & side mesh panels
+    ctx.fillStyle = kit.secondary;
+    ctx.fillRect(0, 0, W, 62);
+    ctx.fillRect(0, 0, 26, H);
+    ctx.fillRect(W * 0.5 - 26, 0, 52, H);
+    ctx.fillRect(W - 26, 0, 26, H);
+  }
+
+  // Subtle athletic side vents & mesh texture lines
+  ctx.fillStyle = 'rgba(0,0,0,0.08)';
+  for (let y = 0; y < H; y += 6) {
+    ctx.fillRect(0, y, W, 1);
+  }
+
+  // Collar trim at top (v = 1 -> canvasY = 0)
+  ctx.fillStyle = kit.accent;
+  ctx.fillRect(0, 0, W, 34);
+  ctx.fillStyle = kit.secondary;
+  ctx.fillRect(0, 34, W, 10);
+
+  // Subtle bottom waist hem trim
+  ctx.fillStyle = kit.accent;
+  ctx.fillRect(0, H - 14, W, 14);
+
+  // Front Chest Details (centered at x = 128)
+  const frontX = W * 0.25;
+  // Team crest on left chest (player's left = toward u=0.5 -> +X in canvas)
+  ctx.fillStyle = kit.accent;
+  ctx.beginPath();
+  ctx.arc(frontX + 36, 130, 18, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Official / Keeper chest badge or subtle front sponsor bar
+  if (number <= 0) {
+    // Match official chest pocket & badge
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(frontX - 42, 114, 34, 42);
+    ctx.strokeStyle = kit.accent;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(frontX - 42, 114, 34, 42);
+  } else {
+    // Subtle athletic sponsor stripe on chest
+    const chestTone = getRelativeLuminance(kit.primary) > 0.55 ? 'rgba(15,23,42,0.72)' : 'rgba(255,255,255,0.82)';
+    ctx.fillStyle = chestTone;
+    ctx.fillRect(frontX - 54, 210, 108, 22);
+    if (isKeeper) {
+      ctx.fillStyle = kit.accent;
+      ctx.fillRect(frontX - 40, 240, 80, 7);
+    }
+  }
+
+  // Back Squad Number (centered at x = 384)
+  if (number > 0) {
+    const backX = W * 0.75;
+    const isLightBg = getRelativeLuminance(kit.primary) > 0.55;
+    const numColor =
+      isLightBg
+        ? '#0f172a'
+        : getRelativeLuminance(kit.accent) > 0.45
+          ? '#ffffff'
+          : '#f8fafc';
+    const outlineColor = isLightBg ? '#ffffff' : '#090d16';
+
+    ctx.save();
+    ctx.font = '900 185px "Arial Narrow", "Roboto Condensed", Impact, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 14;
+    ctx.strokeStyle = outlineColor;
+    ctx.strokeText(String(number), backX, 240);
+    ctx.fillStyle = numColor;
+    ctx.fillText(String(number), backX, 240);
+
+    // Subtle Premier League name bar above number
+    ctx.fillStyle = numColor;
+    ctx.fillRect(backX - 56, 104, 112, 16);
+    ctx.restore();
+  }
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Illuminated perimeter LED stadium ad board graphic.
+ */
+export function createLedBoardTexture(homeCode: string, awayCode: string): THREE.CanvasTexture {
+  const key = `led_board_${homeCode}_${awayCode}_v1`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 1024;
+  const H = 128;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  // Deep LED cabinet background
+  const bg = ctx.createLinearGradient(0, 0, W, 0);
+  bg.addColorStop(0, '#070c18');
+  bg.addColorStop(0.25, '#0d1b36');
+  bg.addColorStop(0.5, '#071224');
+  bg.addColorStop(0.75, '#111d3a');
+  bg.addColorStop(1, '#070c18');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Top & bottom neon LED accent strips
+  ctx.fillStyle = '#00e5ff';
+  ctx.fillRect(0, 0, W, 6);
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(0, H - 6, W, 6);
+
+  // Diagonal broadcast chevron blocks
+  ctx.fillStyle = 'rgba(0, 229, 255, 0.16)';
+  for (let x = 30; x < W; x += 256) {
+    ctx.beginPath();
+    ctx.moveTo(x, 6);
+    ctx.lineTo(x + 28, 6);
+    ctx.lineTo(x + 6, H - 6);
+    ctx.lineTo(x - 22, H - 6);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.textBaseline = 'middle';
+  ctx.font = '800 36px "Inter", "Segoe UI", Arial, sans-serif';
+
+  // Segment 1: Matchup
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(`${homeCode}  vs  ${awayCode}`, 64, H * 0.52);
+
+  // Segment 2: Stockley Park VOR
+  ctx.fillStyle = '#00e5ff';
+  ctx.fillText('STOCKLEY PARK  //  VAR', 345, H * 0.52);
+
+  // Segment 3: SAOT / GLT
+  ctx.fillStyle = '#10b981';
+  ctx.fillText('SAOT 3D CALIBRATION', 720, H * 0.52);
+
+  // Subtle LED pixel matrix scanlines
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+  for (let y = 0; y < H; y += 4) {
+    ctx.fillRect(0, y, W, 1);
+  }
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.repeat.set(6, 1);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Repeatable diamond-mesh goal net texture with alpha transparency.
+ */
+export function createGoalNetTexture(): THREE.CanvasTexture {
+  const key = 'goal_net_diamond_256_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  ctx.clearRect(0, 0, S, S);
+  ctx.strokeStyle = 'rgba(241, 245, 249, 0.92)';
+  ctx.lineWidth = 4.5;
+
+  const step = 32;
+  for (let i = -S; i <= S * 2; i += step) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i + S, S);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(i, S);
+    ctx.lineTo(i + S, 0);
+    ctx.stroke();
+  }
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 4);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(10, 4);
+  textureCache.set(key, tex);
+  return tex;
+}
