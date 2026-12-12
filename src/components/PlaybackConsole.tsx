@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -10,6 +10,7 @@ import {
   SkipForward,
 } from 'lucide-react';
 import { PlaybackConsoleProps } from '../types/ui';
+import { MatchEventType } from '../types/var';
 
 const SPEED_OPTIONS: { value: number; label: string }[] = [
   { value: 0.1, label: '0.1x' },
@@ -18,12 +19,95 @@ const SPEED_OPTIONS: { value: number; label: string }[] = [
   { value: 1.0, label: '1.0x REAL-TIME' },
 ];
 
+function getEventStyle(type: MatchEventType): {
+  shortCode: string;
+  pinClass: string;
+  lineClass: string;
+  pillClass: string;
+} {
+  switch (type) {
+    case 'kick':
+      return {
+        shortCode: 'KICK',
+        pinClass: 'bg-[#00e5ff] text-slate-950 border-cyan-200',
+        lineClass: 'bg-[#00e5ff]/75',
+        pillClass:
+          'bg-cyan-500/15 text-cyan-200 border-cyan-500/45 hover:bg-cyan-500/25',
+      };
+    case 'impact':
+      return {
+        shortCode: 'IMP',
+        pinClass: 'bg-[#ffb300] text-slate-950 border-amber-200',
+        lineClass: 'bg-[#ffb300]/75',
+        pillClass:
+          'bg-amber-500/15 text-amber-200 border-amber-500/45 hover:bg-amber-500/25',
+      };
+    case 'tackle':
+      return {
+        shortCode: 'TCK',
+        pinClass: 'bg-amber-400 text-slate-950 border-amber-200',
+        lineClass: 'bg-amber-400/75',
+        pillClass:
+          'bg-amber-500/15 text-amber-200 border-amber-500/45 hover:bg-amber-500/25',
+      };
+    case 'handball':
+      return {
+        shortCode: 'HAND',
+        pinClass: 'bg-amber-400 text-slate-950 border-amber-200',
+        lineClass: 'bg-amber-400/75',
+        pillClass:
+          'bg-amber-500/15 text-amber-200 border-amber-500/45 hover:bg-amber-500/25',
+      };
+    case 'crossbar':
+      return {
+        shortCode: 'BAR',
+        pinClass: 'bg-[#ff2e4c] text-white border-rose-200',
+        lineClass: 'bg-[#ff2e4c]/75',
+        pillClass:
+          'bg-rose-500/15 text-rose-200 border-rose-500/45 hover:bg-rose-500/25',
+      };
+    case 'whistle':
+      return {
+        shortCode: 'WHIS',
+        pinClass: 'bg-slate-200 text-slate-950 border-white',
+        lineClass: 'bg-slate-300/70',
+        pillClass:
+          'bg-slate-700/40 text-slate-200 border-slate-500/45 hover:bg-slate-600/50',
+      };
+    case 'goal':
+      return {
+        shortCode: 'GOAL',
+        pinClass: 'bg-emerald-400 text-slate-950 border-emerald-200',
+        lineClass: 'bg-emerald-400/75',
+        pillClass:
+          'bg-emerald-500/15 text-emerald-200 border-emerald-500/45 hover:bg-emerald-500/25',
+      };
+    case 'phase_1':
+      return {
+        shortCode: 'APP1',
+        pinClass: 'bg-violet-400 text-slate-950 border-violet-200',
+        lineClass: 'bg-violet-400/75',
+        pillClass:
+          'bg-violet-500/20 text-violet-200 border-violet-400/50 hover:bg-violet-500/30',
+      };
+    case 'phase_2':
+      return {
+        shortCode: 'APP2',
+        pinClass: 'bg-cyan-300 text-slate-950 border-cyan-100',
+        lineClass: 'bg-cyan-300/75',
+        pillClass:
+          'bg-cyan-500/20 text-cyan-200 border-cyan-400/50 hover:bg-cyan-500/30',
+      };
+  }
+}
+
 export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
   incident,
   currentFrame,
   isPlaying,
   speed,
   kickFrame,
+  timelineEvents,
   onTogglePlay,
   onSeekFrame,
   onStepFrame,
@@ -35,11 +119,15 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
   const totalFrames = Math.max(1, Math.round(incident.durationSec * fps));
   const clampedFrame = Math.max(0, Math.min(totalFrames, Math.round(currentFrame)));
 
-  // Jog-shuttle drag state
   const dragActiveRef = useRef(false);
   const lastXRef = useRef(0);
   const pixelAccumRef = useRef(0);
   const [isDraggingJog, setIsDraggingJog] = useState(false);
+
+  const sortedEvents = useMemo(
+    () => [...timelineEvents].sort((a, b) => a.frame - b.frame),
+    [timelineEvents]
+  );
 
   const handleJogPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -94,7 +182,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
 
   return (
     <div className="w-full bg-[#0d121c] border border-[#1f2b3e] rounded-sm p-2.5 flex flex-col gap-2 select-none">
-      {/* Row 1: High-Precision Timeline Scrubber + Frame Readout */}
+      {/* Row 1: High-Precision Timeline Scrubber + Interactive Event Markers */}
       <div className="flex flex-col gap-1">
         <div className="flex items-center justify-between text-[10px] font-mono">
           <div className="flex items-center gap-2">
@@ -143,73 +231,148 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
           </div>
         </div>
 
-        {/* Scrubber Track with Tick Ruler + Incident & Kick Markers */}
-        <div className="relative h-8 flex items-center px-1 bg-[#06080d] border border-[#1f2b3e] rounded-sm">
-          {/* Background frame ruler ticks */}
-          <div className="absolute inset-x-2 top-1 bottom-1 flex justify-between items-end pointer-events-none opacity-45">
-            {Array.from({ length: 41 }).map((_, idx) => (
-              <span
-                key={idx}
-                className={`w-px ${
-                  idx % 10 === 0
-                    ? 'h-3 bg-slate-400'
-                    : idx % 5 === 0
-                      ? 'h-2 bg-slate-500'
-                      : 'h-1 bg-slate-600'
-                }`}
+        {/* Scrubber Track with Event Pin Rail + Tick Ruler + Incident & Kick Markers */}
+        <div className="relative h-10 bg-[#06080d] border border-[#1f2b3e] rounded-sm overflow-visible">
+          {/* Interactive Event Pin Rail (top 14px, z-30, clickable without blocking slider below) */}
+          <div className="relative h-4 mx-1 pointer-events-none">
+            {sortedEvents.map((ev, idx) => {
+              const evPct = Math.max(
+                2,
+                Math.min(98, (ev.frame / totalFrames) * 100)
+              );
+              const style = getEventStyle(ev.type);
+              const isNear = Math.abs(clampedFrame - ev.frame) <= 2;
+
+              return (
+                <button
+                  key={`${ev.type}-${ev.frame}-${idx}`}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSeekFrame(ev.frame);
+                  }}
+                  title={`F${ev.frame}: ${ev.label} (Click to jump)`}
+                  style={{ left: `${evPct}%` }}
+                  className={`pointer-events-auto absolute top-0.5 -translate-x-1/2 z-30 px-1 py-0 border rounded-[1px] font-mono text-[7.5px] font-extrabold leading-[12px] tracking-tight transition-transform hover:scale-110 ${
+                    style.pinClass
+                  } ${isNear ? 'ring-1 ring-white shadow-[0_0_8px_rgba(255,255,255,0.75)]' : 'opacity-90'}`}
+                >
+                  {style.shortCode}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Lower 24px Scrubber Track */}
+          <div className="relative h-6 flex items-center px-1">
+            {/* Vertical event hairline ticks extending across track */}
+            {sortedEvents.map((ev, idx) => {
+              const evPct = Math.max(
+                2,
+                Math.min(98, (ev.frame / totalFrames) * 100)
+              );
+              const style = getEventStyle(ev.type);
+              return (
+                <div
+                  key={`line-${ev.type}-${ev.frame}-${idx}`}
+                  className={`absolute top-0 bottom-0 w-px -translate-x-1/2 pointer-events-none ${style.lineClass}`}
+                  style={{ left: `${evPct}%` }}
+                />
+              );
+            })}
+
+            {/* Background frame ruler ticks */}
+            <div className="absolute inset-x-2 top-0.5 bottom-0.5 flex justify-between items-end pointer-events-none opacity-45">
+              {Array.from({ length: 41 }).map((_, idx) => (
+                <span
+                  key={idx}
+                  className={`w-px ${
+                    idx % 10 === 0
+                      ? 'h-3 bg-slate-400'
+                      : idx % 5 === 0
+                        ? 'h-2 bg-slate-500'
+                        : 'h-1 bg-slate-600'
+                  }`}
+                />
+              ))}
+            </div>
+
+            {/* Progress Fill Bar */}
+            <div className="relative w-full h-1.5 bg-[#141c2b] rounded-full overflow-visible pointer-events-none">
+              <div
+                className="h-full bg-gradient-to-r from-cyan-600 to-[#00e5ff] rounded-full"
+                style={{ width: `${progressPct}%` }}
               />
-            ))}
-          </div>
+            </div>
 
-          {/* Progress Fill Bar */}
-          <div className="relative w-full h-1.5 bg-[#141c2b] rounded-full overflow-visible pointer-events-none">
+            {/* Default Incident Marker (Amber) */}
             <div
-              className="h-full bg-gradient-to-r from-cyan-600 to-[#00e5ff] rounded-full"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
-
-          {/* Default Incident Marker (Amber) */}
-          <div
-            className="absolute top-0 bottom-0 -translate-x-1/2 pointer-events-none flex flex-col items-center"
-            style={{ left: `${defaultPct}%` }}
-          >
-            <span className="px-1 bg-[#ffb300] text-slate-950 font-mono text-[8px] font-extrabold leading-tight rounded-[1px]">
-              INC
-            </span>
-            <div className="w-px flex-1 bg-[#ffb300]/80" />
-          </div>
-
-          {/* Kick-Point Marker (Cyan) */}
-          {kickPct !== null && (
-            <div
-              className="absolute top-0 bottom-0 -translate-x-1/2 pointer-events-none flex flex-col items-center z-10"
-              style={{ left: `${kickPct}%` }}
+              className="absolute top-0 bottom-0 -translate-x-1/2 pointer-events-none flex flex-col items-center"
+              style={{ left: `${defaultPct}%` }}
             >
-              <div className="w-px flex-1 bg-[#00e5ff]" />
-              <span className="px-1 bg-[#00e5ff] text-slate-950 font-mono text-[8px] font-extrabold leading-tight rounded-[1px] shadow-[0_0_8px_rgba(0,229,255,0.85)]">
-                KICK
+              <div className="w-px flex-1 bg-[#ffb300]/80" />
+              <span className="px-1 bg-[#ffb300] text-slate-950 font-mono text-[7.5px] font-extrabold leading-tight rounded-[1px]">
+                INC
               </span>
             </div>
-          )}
 
-          {/* Native Accessible Range Input */}
-          <input
-            type="range"
-            min={0}
-            max={totalFrames}
-            step={1}
-            value={clampedFrame}
-            onChange={(e) => onSeekFrame(Number(e.target.value))}
-            aria-label="EVS Replay Frame Scrubber"
-            className="vor-scrubber absolute inset-0 w-full h-full z-20"
-          />
+            {/* Kick-Point Marker (Cyan) */}
+            {kickPct !== null && (
+              <div
+                className="absolute top-0 bottom-0 -translate-x-1/2 pointer-events-none flex flex-col items-center z-10"
+                style={{ left: `${kickPct}%` }}
+              >
+                <div className="w-px flex-1 bg-[#00e5ff]" />
+                <span className="px-1 bg-[#00e5ff] text-slate-950 font-mono text-[7.5px] font-extrabold leading-tight rounded-[1px] shadow-[0_0_8px_rgba(0,229,255,0.85)]">
+                  KICK
+                </span>
+              </div>
+            )}
+
+            {/* Native Accessible Range Input */}
+            <input
+              type="range"
+              min={0}
+              max={totalFrames}
+              step={1}
+              value={clampedFrame}
+              onChange={(e) => onSeekFrame(Number(e.target.value))}
+              aria-label="EVS Replay Frame Scrubber"
+              className="vor-scrubber absolute inset-0 w-full h-full z-20"
+            />
+          </div>
         </div>
+
+        {/* Quick-Jump Event Legend Row (guarantees overlapping timestamps remain 100% clickable) */}
+        {sortedEvents.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+            <span className="font-mono text-[9px] font-bold tracking-wider text-slate-500 uppercase mr-0.5">
+              EVENT PINS:
+            </span>
+            {sortedEvents.map((ev, idx) => {
+              const style = getEventStyle(ev.type);
+              const isNear = Math.abs(clampedFrame - ev.frame) <= 2;
+              return (
+                <button
+                  key={`legend-${ev.type}-${ev.frame}-${idx}`}
+                  type="button"
+                  onClick={() => onSeekFrame(ev.frame)}
+                  title={`Seek to Frame ${ev.frame}: ${ev.label}`}
+                  className={`px-1.5 py-[1px] border rounded-[2px] font-mono text-[9px] font-bold flex items-center gap-1 transition-all ${
+                    style.pillClass
+                  } ${isNear ? 'ring-1 ring-white/80' : ''}`}
+                >
+                  <span className="tabular-nums opacity-85">F{ev.frame}</span>
+                  <span className="truncate max-w-[140px]">{ev.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Row 2: Transport Buttons + Speed Pills + Interactive EVS Jog-Shuttle Wheel */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        {/* Transport & Frame Step Controls */}
         <div className="flex items-center gap-1">
           <button
             type="button"
@@ -275,7 +438,6 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
           </button>
         </div>
 
-        {/* Speed Selector Pills */}
         <div className="flex items-center gap-1 bg-[#06080d] p-0.5 border border-[#1f2b3e] rounded-sm">
           {SPEED_OPTIONS.map((opt) => {
             const active = Math.abs(speed - opt.value) < 0.01;
@@ -299,7 +461,6 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
           })}
         </div>
 
-        {/* Interactive EVS Jog-Shuttle Wheel */}
         <div className="flex items-center gap-2 pl-2 border-l border-[#1f2b3e]">
           <div className="hidden sm:flex flex-col items-end leading-tight">
             <span className="font-mono text-[9px] font-bold tracking-wider text-slate-400">
@@ -342,7 +503,6 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
                 'radial-gradient(circle at 35% 30%, #2a374f 0%, #141c2b 58%, #070a10 100%)',
             }}
           >
-            {/* Outer rotating knurled notches */}
             <div
               className="absolute inset-0 rounded-full transition-transform duration-75"
               style={{ transform: `rotate(${dialRotationDeg}deg)` }}
@@ -357,11 +517,9 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
                   }}
                 />
               ))}
-              {/* Tactile finger dimple */}
               <div className="absolute top-2 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-[#06080d] border border-[#00e5ff]/70 shadow-inner" />
             </div>
 
-            {/* Inner hub cap */}
             <div className="w-4 h-4 rounded-full bg-[#0a0f18] border border-slate-600/70 flex items-center justify-center pointer-events-none">
               <div className="w-1.5 h-1.5 rounded-full bg-[#00e5ff]/80" />
             </div>

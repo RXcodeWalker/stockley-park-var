@@ -2,6 +2,7 @@ import {
   CalibrationState,
   EvaluatedVerdict,
   InspectionTelemetry,
+  MatchdayWeekendState,
   RulingOption,
   SocialPostTemplate,
   VarIncident,
@@ -194,6 +195,22 @@ export function evaluateVarDecision(
     });
   }
 
+  // Derive Fan Trust Score (0..100) from neutral sentiment, correctness, protocol & check speed
+  let rawFanTrust = baseFan.neutralSentiment;
+  if (isDecisionCorrect) {
+    if (sec <= 30) rawFanTrust += 8;
+    else if (sec <= 45) rawFanTrust += 4;
+    else if (sec > 75) rawFanTrust -= 12;
+
+    rawFanTrust += isProtocolOptimal ? 4 : -4;
+    if (processPoints >= 80) rawFanTrust += 3;
+    else if (processPoints < 50) rawFanTrust -= 5;
+  } else {
+    if (sec > 75) rawFanTrust -= 6;
+    rawFanTrust = Math.min(rawFanTrust, 38);
+  }
+  const fanTrustScore = Math.round(Math.max(0, Math.min(100, rawFanTrust)));
+
   return {
     incidentId: incident.id,
     selectedRuling,
@@ -210,5 +227,96 @@ export function evaluateVarDecision(
     },
     speedBonusNote:
       sec <= 35 ? `Lightning check (${sec}s)` : sec <= 75 ? `Clean check (${sec}s)` : `Delayed (${sec}s)`,
+    fanTrustScore,
+    checkSec: sec,
+  };
+}
+
+export interface MatchdaySummary {
+  pgmolRating: number;
+  fanTrustIndex: number;
+  avgCheckSec: number;
+  correctCount: number;
+  totalCount: number;
+  overallGrade: EvaluatedVerdict['kmiGrade'];
+  pressHeadline: string;
+  observerAssessment: string;
+}
+
+export function createEmptyMatchday(matchdayNumber = 1): MatchdayWeekendState {
+  return {
+    matchdayNumber,
+    targetMatches: 5,
+    entries: [],
+    completedAtIso: null,
+  };
+}
+
+export function computeMatchdaySummary(matchday: MatchdayWeekendState): MatchdaySummary {
+  const { entries, matchdayNumber, targetMatches } = matchday;
+  const totalCount = entries.length;
+
+  if (totalCount === 0) {
+    return {
+      pgmolRating: 0,
+      fanTrustIndex: 0,
+      avgCheckSec: 0,
+      correctCount: 0,
+      totalCount: 0,
+      overallGrade: 'C',
+      pressHeadline: `MATCHWEEK ${matchdayNumber} BRIEFING: STOCKLEY PARK HUB ON STANDBY`,
+      observerAssessment: `Complete ${targetMatches} VAR checks across this matchday weekend to generate an official KMI Panel & Fan Trust audit.`,
+    };
+  }
+
+  const correctCount = entries.filter((e) => e.verdict.isDecisionCorrect).length;
+  const optimalCount = entries.filter((e) => e.verdict.isProtocolOptimal).length;
+  const pgmolRating = Math.round(
+    entries.reduce((sum, e) => sum + e.verdict.totalScore, 0) / totalCount
+  );
+  const fanTrustIndex = Math.round(
+    entries.reduce(
+      (sum, e) =>
+        sum + (e.fanTrustScore ?? e.verdict.fanTrustScore ?? e.verdict.fanOutcome.neutralSentiment),
+      0
+    ) / totalCount
+  );
+  const avgCheckSec = Math.round(
+    entries.reduce((sum, e) => sum + (e.checkSec ?? e.verdict.checkSec ?? 0), 0) / totalCount
+  );
+
+  const accuracyRatio = correctCount / totalCount;
+  let overallGrade: EvaluatedVerdict['kmiGrade'] = 'F';
+  if (accuracyRatio >= 1 && pgmolRating >= 90) overallGrade = 'A+';
+  else if (accuracyRatio >= 0.8 && pgmolRating >= 80) overallGrade = 'A';
+  else if (accuracyRatio >= 0.6 && pgmolRating >= 68) overallGrade = 'B';
+  else if (pgmolRating >= 50) overallGrade = 'C';
+
+  let pressHeadline = '';
+  let observerAssessment = '';
+
+  if (correctCount === totalCount && pgmolRating >= 88) {
+    pressHeadline = `MATCHWEEK ${matchdayNumber}: FAULTLESS ${correctCount}/${totalCount} AT STOCKLEY PARK (${avgCheckSec}S AVG)`;
+    observerAssessment = `PGMOL Elite Tier: ${optimalCount}/${totalCount} optimal protocol executions with ${fanTrustIndex}% neutral fan trust and brisk ${avgCheckSec}s average turnaround.`;
+  } else if (accuracyRatio >= 0.8) {
+    pressHeadline = `MATCHWEEK ${matchdayNumber}: STRONG VOR DISPLAY (${correctCount}/${totalCount} CALLS CORRECT)`;
+    observerAssessment = `Solid Key Match Incidents return. ${correctCount} of ${totalCount} decisions verified accurately (${pgmolRating}/100 PGMOL index, ${avgCheckSec}s average review time).`;
+  } else if (accuracyRatio >= 0.6) {
+    pressHeadline = `MATCHWEEK ${matchdayNumber}: MIXED VERDICT AT STOCKLEY PARK (${correctCount}/${totalCount})`;
+    observerAssessment = `KMI Panel notes ${totalCount - correctCount} missed intervention(s). Tighten perpendicular angle selection and 1.0x intensity checks to lift Fan Trust (${fanTrustIndex}%).`;
+  } else {
+    pressHeadline = `MATCHWEEK ${matchdayNumber} CRISIS: KMI PANEL FLAGS ${totalCount - correctCount} MAJOR VAR ERRORS`;
+    observerAssessment = `Emergency Stockley Park debrief ordered after ${correctCount}/${totalCount} accuracy (${fanTrustIndex}% fan trust). Re-verify IFAB protocol boundaries before recommending OFR vs Factual Overturn.`;
+  }
+
+  return {
+    pgmolRating,
+    fanTrustIndex,
+    avgCheckSec,
+    correctCount,
+    totalCount,
+    overallGrade,
+    pressHeadline,
+    observerAssessment,
   };
 }

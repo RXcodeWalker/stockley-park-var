@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Flag,
+  Layers,
   Radio,
   Send,
   ShieldCheck,
@@ -85,6 +86,20 @@ export const DecisionConsole: React.FC<DecisionConsoleProps> = ({
         <p className="font-sans text-[11px] text-slate-300 leading-snug mt-1">
           {incident.onFieldCall.detail}
         </p>
+
+        {incident.appPhases && incident.appPhases.length > 0 && (
+          <div className="mt-2 pt-1.5 border-t border-violet-500/30 flex items-start gap-1.5">
+            <Layers className="w-3.5 h-3.5 text-violet-300 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="font-mono text-[9px] font-bold tracking-wider text-violet-200 uppercase">
+                APP 2-PHASE CHECK REQUIRED ({incident.appPhases.length} STAGES)
+              </div>
+              <div className="font-sans text-[10px] text-slate-300 leading-snug">
+                {incident.appPhases.map((p) => `P${p.phase}: ${p.label}`).join(' → ')}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Middle: Selectable Official Ruling Options */}

@@ -1,16 +1,33 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { MutableRefObject, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { PITCH, VarIncident } from '../types/var';
+import { PlaybackRefState } from '../types/ui';
 import {
+  JumbotronStatus,
+  PITCH,
+  StadiumVerdictState,
+  TimelineEvent,
+  VarIncident,
+  WeatherCondition,
+} from '../types/var';
+import {
+  createAnamorphicFlareTexture,
+  createCameraFlashSpriteTexture,
   createGoalNetTexture,
+  createJumbotronTexture,
   createLedBoardTexture,
   createPitchDiffuseTexture,
+  createPitchNormalTexture,
   createPitchRoughnessTexture,
+  createRraMonitorTexture,
+  createSoftGlowSpriteTexture,
 } from './textures';
 
 export interface StadiumEnvironmentProps {
   incident: VarIncident;
+  stadiumVerdict?: StadiumVerdictState | null;
+  timelineEvents?: TimelineEvent[];
+  playbackRef?: MutableRefObject<PlaybackRefState>;
 }
 
 interface CrowdSeat {
@@ -24,6 +41,19 @@ interface CrowdSeat {
   speed: number;
   color: THREE.Color;
 }
+
+interface FlashNode {
+  x: number;
+  y: number;
+  z: number;
+  phase: number;
+  period: number;
+  burstPeriod: number;
+}
+
+const FLASH_COUNT = 128;
+const MIST_MAX_COUNT = 400;
+const RAIN_STREAK_COUNT = 460;
 
 function seededRandom(seed: number): () => number {
   let s = seed >>> 0;
@@ -57,6 +87,25 @@ function createSkyDomeGeometry(): THREE.BufferGeometry {
 
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   return geo;
+}
+
+function getStatusAccentHex(status: JumbotronStatus): string {
+  switch (status) {
+    case 'VAR_CHECKING':
+      return '#00e5ff';
+    case 'OFR_REVIEW':
+      return '#ffb300';
+    case 'GOAL_AWARDED':
+      return '#10b981';
+    case 'GOAL_DISALLOWED':
+    case 'PENALTY':
+    case 'RED_CARD':
+      return '#ff2e4c';
+    case 'NO_PENALTY':
+      return '#00e5ff';
+    case 'YELLOW_CARD':
+      return '#facc15';
+  }
 }
 
 const GoalStructure: React.FC<{
@@ -176,11 +225,14 @@ GoalStructure.displayName = 'GoalStructure';
 const FloodlightPylon: React.FC<{
   position: [number, number, number];
   aimAt: [number, number, number];
-}> = React.memo(({ position, aimAt }) => {
+  flareTexture: THREE.CanvasTexture;
+}> = React.memo(({ position, aimAt, flareTexture }) => {
   const [px, , pz] = position;
   const towerHeight = 35;
   const headPos = useMemo(() => new THREE.Vector3(px, towerHeight, pz), [px, pz]);
   const targetVec = useMemo(() => new THREE.Vector3(...aimAt), [aimAt]);
+  const outerFlareColor = useMemo(() => new THREE.Color().setRGB(0.85, 1.85, 2.8), []);
+  const coreFlareColor = useMemo(() => new THREE.Color().setRGB(1.8, 2.5, 3.4), []);
 
   const { yawAngle, pitchAngle, coneLength, conePos, coneQuat } = useMemo(() => {
     const dir = targetVec.clone().sub(headPos);
@@ -233,6 +285,33 @@ const FloodlightPylon: React.FC<{
               roughness={0.1}
             />
           </mesh>
+          {/* Anamorphic Horizontal Broadcast Lens Glare Strips */}
+          <mesh position={[0.94, 0, 0]} rotation={[0, Math.PI * 0.5, 0]}>
+            <planeGeometry args={[36, 1.3]} />
+            <meshBasicMaterial
+              map={flareTexture}
+              color={outerFlareColor}
+              transparent
+              opacity={0.42}
+              blending={THREE.AdditiveBlending}
+              depthWrite={false}
+              side={THREE.DoubleSide}
+              toneMapped={false}
+            />
+          </mesh>
+          <mesh position={[0.96, 0, 0]} rotation={[0, Math.PI * 0.5, 0]}>
+            <planeGeometry args={[20, 0.42]} />
+            <meshBasicMaterial
+              map={flareTexture}
+              color={coreFlareColor}
+              transparent
+              opacity={0.62}
+              blending={THREE.AdditiveBlending}
+              depthWrite={false}
+              side={THREE.DoubleSide}
+              toneMapped={false}
+            />
+          </mesh>
         </group>
       </group>
 
@@ -253,19 +332,387 @@ const FloodlightPylon: React.FC<{
 });
 FloodlightPylon.displayName = 'FloodlightPylon';
 
-export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({ incident }) => {
+const StadiumJumbotron: React.FC<{
+  position: [number, number, number];
+  rotationY: number;
+  texture: THREE.CanvasTexture;
+  accentColor: string;
+}> = React.memo(({ position, rotationY, texture, accentColor }) => {
+  return (
+    <group position={position} rotation={[0, rotationY, 0]}>
+      {/* Twin Steel Truss Mounting Legs Anchored to Roof */}
+      {([-7.2, 7.2] as const).map((lx) => (
+        <mesh key={`leg_${lx}`} position={[lx, 1.2, -0.25]}>
+          <boxGeometry args={[0.75, 2.8, 0.75]} />
+          <meshStandardMaterial color="#1e293b" metalness={0.72} roughness={0.35} />
+        </mesh>
+      ))}
+      <mesh position={[0, 1.3, -0.25]}>
+        <boxGeometry args={[16.4, 0.45, 0.55]} />
+        <meshStandardMaterial color="#0f172a" metalness={0.7} roughness={0.4} />
+      </mesh>
+
+      {/* Main Illuminated LED Cabinet Centered Cleanly Above Roof */}
+      <group position={[0, 5.4, 0]}>
+        <mesh position={[0, 0, -0.35]}>
+          <boxGeometry args={[22.8, 10.6, 0.85]} />
+          <meshStandardMaterial color="#0b111e" metalness={0.6} roughness={0.35} />
+        </mesh>
+
+        {/* Top & Bottom Illuminated Bezel Bars */}
+        <mesh position={[0, 5.38, 0.04]}>
+          <boxGeometry args={[22.9, 0.22, 0.35]} />
+          <meshStandardMaterial
+            color={accentColor}
+            emissive={accentColor}
+            emissiveIntensity={1.65}
+            toneMapped={false}
+          />
+        </mesh>
+        <mesh position={[0, -5.38, 0.04]}>
+          <boxGeometry args={[22.9, 0.22, 0.35]} />
+          <meshStandardMaterial
+            color="#00e5ff"
+            emissive="#00e5ff"
+            emissiveIntensity={1.4}
+            toneMapped={false}
+          />
+        </mesh>
+
+        {/* Live LED Scoreboard Screen */}
+        <mesh position={[0, 0, 0.12]}>
+          <planeGeometry args={[21.8, 9.6]} />
+          <meshStandardMaterial
+            map={texture}
+            emissive="#ffffff"
+            emissiveMap={texture}
+            emissiveIntensity={0.86}
+            roughness={0.22}
+            metalness={0.05}
+          />
+        </mesh>
+      </group>
+    </group>
+  );
+});
+StadiumJumbotron.displayName = 'StadiumJumbotron';
+
+const PitchsideRraMonitor: React.FC<{
+  position: [number, number, number];
+  texture: THREE.CanvasTexture;
+  accentColor: string;
+  isOfrActive: boolean;
+}> = React.memo(({ position, texture, accentColor, isOfrActive }) => {
+  return (
+    <group name="pitchside_rra_monitor" position={position} rotation={[0, Math.PI, 0]}>
+      {/* Painted Technical RRA Ground Box Outline on Apron */}
+      <mesh position={[0, -0.003, 0.68]}>
+        <boxGeometry args={[1.6, 0.004, 0.04]} />
+        <meshBasicMaterial color="#e2e8f0" />
+      </mesh>
+      <mesh position={[-0.78, -0.003, 0.34]}>
+        <boxGeometry args={[0.04, 0.004, 0.68]} />
+        <meshBasicMaterial color="#e2e8f0" />
+      </mesh>
+      <mesh position={[0.78, -0.003, 0.34]}>
+        <boxGeometry args={[0.04, 0.004, 0.68]} />
+        <meshBasicMaterial color="#e2e8f0" />
+      </mesh>
+
+      {/* Weighted Pedestal Base */}
+      <mesh position={[0, 0.03, 0]} castShadow receiveShadow>
+        <boxGeometry args={[0.74, 0.06, 0.54]} />
+        <meshStandardMaterial color="#0f172a" metalness={0.65} roughness={0.4} />
+      </mesh>
+
+      {/* Vertical Stanchion */}
+      <mesh position={[0, 0.72, -0.08]} castShadow>
+        <cylinderGeometry args={[0.048, 0.058, 1.38, 12]} />
+        <meshStandardMaterial color="#1e293b" metalness={0.7} roughness={0.35} />
+      </mesh>
+
+      {/* Broadcast Monitor Hood & Screen Head */}
+      <group position={[0, 1.45, 0.02]} rotation={[-0.14, 0, 0]}>
+        {/* Rear Housing */}
+        <mesh position={[0, 0, -0.09]} castShadow>
+          <boxGeometry args={[1.34, 0.82, 0.16]} />
+          <meshStandardMaterial color="#0b1220" metalness={0.55} roughness={0.38} />
+        </mesh>
+
+        {/* Sun Hood Flanges */}
+        <mesh position={[0, 0.4, 0.06]}>
+          <boxGeometry args={[1.34, 0.04, 0.22]} />
+          <meshStandardMaterial color="#090d16" roughness={0.55} />
+        </mesh>
+        <mesh position={[-0.65, 0, 0.06]}>
+          <boxGeometry args={[0.04, 0.82, 0.22]} />
+          <meshStandardMaterial color="#090d16" roughness={0.55} />
+        </mesh>
+        <mesh position={[0.65, 0, 0.06]}>
+          <boxGeometry args={[0.04, 0.82, 0.22]} />
+          <meshStandardMaterial color="#090d16" roughness={0.55} />
+        </mesh>
+
+        {/* Glowing Status Trim Strip */}
+        <mesh position={[0, 0.43, 0.02]}>
+          <boxGeometry args={[1.3, 0.035, 0.06]} />
+          <meshStandardMaterial
+            color={accentColor}
+            emissive={accentColor}
+            emissiveIntensity={isOfrActive ? 2.6 : 1.75}
+            toneMapped={false}
+          />
+        </mesh>
+
+        {/* Live RRA Screen Facing Pitch */}
+        <mesh position={[0, 0, 0.005]}>
+          <planeGeometry args={[1.2, 0.68]} />
+          <meshStandardMaterial
+            map={texture}
+            emissive="#ffffff"
+            emissiveMap={texture}
+            emissiveIntensity={0.95}
+            roughness={0.2}
+          />
+        </mesh>
+      </group>
+    </group>
+  );
+});
+PitchsideRraMonitor.displayName = 'PitchsideRraMonitor';
+
+const StadiumAtmosphereParticles: React.FC<{
+  weather: WeatherCondition;
+  focusCenter: [number, number, number];
+}> = React.memo(({ weather, focusCenter }) => {
+  const mistSprite = useMemo(() => createSoftGlowSpriteTexture(), []);
+  const isDrizzle = weather === 'drizzle';
+  const isMist = weather === 'mist';
+  const activeMistCount = isMist ? MIST_MAX_COUNT : 200;
+
+  const mistSeeds = useMemo(() => {
+    const rng = seededRandom(77319);
+    const data: Array<{
+      x: number;
+      y: number;
+      z: number;
+      driftX: number;
+      driftZ: number;
+      bobPhase: number;
+      bobSpeed: number;
+    }> = [];
+    for (let i = 0; i < MIST_MAX_COUNT; i++) {
+      data.push({
+        x: (rng() - 0.5) * 114,
+        y: 0.25 + rng() * 14,
+        z: (rng() - 0.5) * 74,
+        driftX: (rng() - 0.5) * 0.7,
+        driftZ: (rng() - 0.5) * 0.55,
+        bobPhase: rng() * Math.PI * 2,
+        bobSpeed: 0.45 + rng() * 0.85,
+      });
+    }
+    return data;
+  }, []);
+
+  const mistGeo = useMemo(() => {
+    const geo = new THREE.BufferGeometry();
+    const positions = new Float32Array(MIST_MAX_COUNT * 3);
+    for (let i = 0; i < MIST_MAX_COUNT; i++) {
+      positions[i * 3] = mistSeeds[i].x;
+      positions[i * 3 + 1] = mistSeeds[i].y;
+      positions[i * 3 + 2] = mistSeeds[i].z;
+    }
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    return geo;
+  }, [mistSeeds]);
+
+  useEffect(() => {
+    mistGeo.setDrawRange(0, activeMistCount);
+  }, [mistGeo, activeMistCount]);
+
+  // Pre-allocated angled rain streaks when weather === 'drizzle'
+  const rainSeeds = useMemo(() => {
+    const rng = seededRandom(55109);
+    const list: Array<{ ox: number; oy: number; oz: number; speed: number; len: number }> = [];
+    for (let i = 0; i < RAIN_STREAK_COUNT; i++) {
+      list.push({
+        ox: (rng() - 0.5) * 78,
+        oy: rng() * 26,
+        oz: (rng() - 0.5) * 66,
+        speed: 18 + rng() * 8,
+        len: 0.62 + rng() * 0.35,
+      });
+    }
+    return list;
+  }, []);
+
+  const rainGeo = useMemo(() => {
+    const geo = new THREE.BufferGeometry();
+    const positions = new Float32Array(RAIN_STREAK_COUNT * 2 * 3);
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    return geo;
+  }, []);
+
+  const [fx, , fz] = focusCenter;
+
+  useFrame(({ clock }) => {
+    const t = clock.getElapsedTime();
+
+    // Update atmospheric mist / floodlight dust motes
+    const mistPosAttr = mistGeo.attributes.position as THREE.BufferAttribute;
+    const mistArr = mistPosAttr.array as Float32Array;
+    const heightCeiling = isMist ? 7.5 : 15.0;
+    const yScale = isMist ? 0.52 : 1.0;
+
+    for (let i = 0; i < activeMistCount; i++) {
+      const s = mistSeeds[i];
+      const wrappedX = (((s.x + t * s.driftX + 57) % 114) + 114) % 114 - 57;
+      const wrappedZ = (((s.z + t * s.driftZ + 37) % 74) + 74) % 74 - 37;
+      const baseY = Math.min(heightCeiling, s.y * yScale);
+      const bob = Math.sin(t * s.bobSpeed + s.bobPhase) * 0.35;
+      mistArr[i * 3] = wrappedX;
+      mistArr[i * 3 + 1] = Math.max(0.15, baseY + bob);
+      mistArr[i * 3 + 2] = wrappedZ;
+    }
+    mistPosAttr.needsUpdate = true;
+
+    // Update angled rain streaks if drizzle
+    if (isDrizzle) {
+      const rainPosAttr = rainGeo.attributes.position as THREE.BufferAttribute;
+      const rainArr = rainPosAttr.array as Float32Array;
+      const windX = -0.18;
+      const windZ = 0.07;
+
+      for (let i = 0; i < RAIN_STREAK_COUNT; i++) {
+        const r = rainSeeds[i];
+        const fallDist = t * r.speed;
+        const yTop = (((r.oy - fallDist) % 26) + 26) % 26;
+        const xTop = fx + ((((r.ox + fallDist * windX + 39) % 78) + 78) % 78 - 39);
+        const zTop = fz + ((((r.oz + fallDist * windZ + 33) % 66) + 66) % 66 - 33);
+
+        const baseIdx = i * 6;
+        rainArr[baseIdx] = xTop;
+        rainArr[baseIdx + 1] = yTop;
+        rainArr[baseIdx + 2] = zTop;
+        rainArr[baseIdx + 3] = xTop + windX * r.len;
+        rainArr[baseIdx + 4] = yTop - r.len;
+        rainArr[baseIdx + 5] = zTop + windZ * r.len;
+      }
+      rainPosAttr.needsUpdate = true;
+    }
+  });
+
+  return (
+    <group name="stadium_atmosphere_particles">
+      <points geometry={mistGeo} frustumCulled={false}>
+        <pointsMaterial
+          map={mistSprite}
+          color={isMist ? '#d6e7ff' : '#bcd6f5'}
+          size={isMist ? 1.45 : 0.72}
+          sizeAttenuation
+          transparent
+          opacity={isMist ? 0.28 : 0.16}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
+        />
+      </points>
+
+      {isDrizzle && (
+        <lineSegments geometry={rainGeo} frustumCulled={false}>
+          <lineBasicMaterial
+            color="#c2e0ff"
+            transparent
+            opacity={0.34}
+            blending={THREE.AdditiveBlending}
+            depthWrite={false}
+          />
+        </lineSegments>
+      )}
+    </group>
+  );
+});
+StadiumAtmosphereParticles.displayName = 'StadiumAtmosphereParticles';
+
+export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
+  incident,
+  stadiumVerdict = null,
+  timelineEvents = [],
+  playbackRef,
+}) => {
+  const weather: WeatherCondition = incident.weather ?? 'clear';
+  const isDrizzle = weather === 'drizzle';
+  const isMist = weather === 'mist';
+
   const pitchDiffuse = useMemo(() => createPitchDiffuseTexture(), []);
   const pitchRoughness = useMemo(() => createPitchRoughnessTexture(), []);
+  const pitchNormal = useMemo(() => createPitchNormalTexture(), []);
+  const pitchNormalScale = useMemo(
+    () => new THREE.Vector2(isDrizzle ? 0.56 : 0.44, isDrizzle ? 0.56 : 0.44),
+    [isDrizzle]
+  );
+
   const netTexture = useMemo(() => createGoalNetTexture(), []);
+  const flareTexture = useMemo(() => createAnamorphicFlareTexture(), []);
+  const flashSpriteTexture = useMemo(() => createCameraFlashSpriteTexture(), []);
   const ledTexture = useMemo(
     () => createLedBoardTexture(incident.homeTeam.code, incident.awayTeam.code),
     [incident.homeTeam.code, incident.awayTeam.code]
   );
   const skyDomeGeo = useMemo(() => createSkyDomeGeometry(), []);
 
+  const jumbotronStatus: JumbotronStatus = stadiumVerdict
+    ? stadiumVerdict.status
+    : 'VAR_CHECKING';
+  const jumbotronHeadline = stadiumVerdict
+    ? stadiumVerdict.headline
+    : incident.onFieldCall.decision;
+  const statusAccentHex = getStatusAccentHex(jumbotronStatus);
+
+  const jumbotronTexture = useMemo(
+    () =>
+      createJumbotronTexture(
+        incident.homeTeam.code,
+        incident.awayTeam.code,
+        incident.homeTeam.score,
+        incident.awayTeam.score,
+        incident.minute,
+        jumbotronStatus,
+        jumbotronHeadline,
+        incident.homeTeam.kit.primary,
+        incident.awayTeam.kit.primary
+      ),
+    [
+      incident.homeTeam.code,
+      incident.awayTeam.code,
+      incident.homeTeam.score,
+      incident.awayTeam.score,
+      incident.minute,
+      jumbotronStatus,
+      jumbotronHeadline,
+      incident.homeTeam.kit.primary,
+      incident.awayTeam.kit.primary,
+    ]
+  );
+
+  const rraMonitorTexture = useMemo(
+    () =>
+      createRraMonitorTexture(
+        jumbotronStatus,
+        incident.homeTeam.code,
+        incident.awayTeam.code
+      ),
+    [jumbotronStatus, incident.homeTeam.code, incident.awayTeam.code]
+  );
+
   const crowdRef = useRef<THREE.InstancedMesh>(null);
   const flagRefs = useRef<Array<THREE.Mesh | null>>([]);
   const keyLightRef = useRef<THREE.DirectionalLight>(null);
+
+  // Smooth crowd bounce envelope state (zero allocations in useFrame)
+  const crowdAmpRef = useRef(0.065);
+  const crowdSpeedMulRef = useRef(1.0);
+  const crowdPhaseRef = useRef(0);
 
   const [fx, , fz] = incident.focusCenter;
   const keyLightTarget = useMemo(() => new THREE.Object3D(), []);
@@ -304,7 +751,7 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({ incident
       return neutralDark[Math.floor(rng() * neutralDark.length)].clone();
     };
 
-    // North & South Stands (along Z = ±(43..65), X in [-50..50]) -> ~1,000 each
+    // North & South Stands (along Z = ±(43..65), X in [-50..50])
     for (const sideZ of [-1, 1] as const) {
       const rows = 14;
       const cols = 72;
@@ -330,7 +777,7 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({ incident
       }
     }
 
-    // East & West Stands (behind goals X = ±(61..79), Z in [-32..32]) -> ~620 each
+    // East & West Stands (behind goals X = ±(61..79), Z in [-32..32])
     for (const sideX of [-1, 1] as const) {
       const rows = 13;
       const cols = 48;
@@ -378,25 +825,188 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({ incident
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   }, [crowdSeats]);
 
-  // Animate crowd sway & corner flags smoothly without per-frame allocations
-  useFrame(({ clock }) => {
+  // ~128 Camera Flashes distributed across all 4 stadium seating tiers
+  const flashNodes = useMemo<FlashNode[]>(() => {
+    const rng = seededRandom(99213);
+    const nodes: FlashNode[] = [];
+    for (let i = 0; i < FLASH_COUNT; i++) {
+      const stand = i % 4;
+      const tier = rng() < 0.55 ? 0 : 1;
+      let x = 0;
+      let y = 0;
+      let z = 0;
+
+      if (stand === 0 || stand === 1) {
+        const sideZ = stand === 0 ? -1 : 1;
+        x = (rng() - 0.5) * 98;
+        if (tier === 0) {
+          y = 3.2 + rng() * 8.5;
+          z = sideZ * (43.5 + rng() * 14.5);
+        } else {
+          y = 13.5 + rng() * 6.5;
+          z = sideZ * (58.0 + rng() * 9.5);
+        }
+      } else {
+        const sideX = stand === 2 ? -1 : 1;
+        z = (rng() - 0.5) * 62;
+        if (tier === 0) {
+          y = 3.2 + rng() * 8.5;
+          x = sideX * (62.5 + rng() * 13.5);
+        } else {
+          y = 13.5 + rng() * 6.5;
+          x = sideX * (76.0 + rng() * 9.5);
+        }
+      }
+
+      nodes.push({
+        x,
+        y,
+        z,
+        phase: rng() * 100,
+        period: 5.5 + rng() * 7.5,
+        burstPeriod: 0.48 + rng() * 0.72,
+      });
+    }
+    return nodes;
+  }, []);
+
+  const flashGeo = useMemo(() => {
+    const geo = new THREE.BufferGeometry();
+    const positions = new Float32Array(FLASH_COUNT * 3);
+    const colors = new Float32Array(FLASH_COUNT * 3);
+
+    for (let i = 0; i < FLASH_COUNT; i++) {
+      const n = flashNodes[i];
+      positions[i * 3] = n.x;
+      positions[i * 3 + 1] = n.y;
+      positions[i * 3 + 2] = n.z;
+    }
+
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    return geo;
+  }, [flashNodes]);
+
+  // Precompute goal & flash-triggering event timestamps in seconds
+  const eventTimes = useMemo(() => {
+    const fps = incident.fps || 50;
+    const goalTimes: number[] = [];
+    const flashTimes: number[] = [];
+    for (let i = 0; i < timelineEvents.length; i++) {
+      const ev = timelineEvents[i];
+      const tSec = ev.frame / fps;
+      if (ev.type === 'goal') {
+        goalTimes.push(tSec);
+        flashTimes.push(tSec);
+      } else if (ev.type === 'impact') {
+        flashTimes.push(tSec);
+      }
+    }
+    return { goalTimes, flashTimes };
+  }, [incident.fps, timelineEvents]);
+
+  // Animate crowd bounce, corner flags & stadium camera flashes without per-frame allocations
+  useFrame(({ clock }, delta) => {
     const t = clock.getElapsedTime();
+    const dt = Math.min(0.05, Math.max(0.001, delta));
+    const pbTime = playbackRef?.current.timeSec ?? -1;
+    const isPlaying = playbackRef?.current.isPlaying ?? false;
+
+    let nearGoal = false;
+    let nearFlashEvent = false;
+    if (pbTime >= 0) {
+      for (let i = 0; i < eventTimes.goalTimes.length; i++) {
+        const diff = pbTime - eventTimes.goalTimes[i];
+        if (diff >= -0.15 && diff <= 2.2) {
+          nearGoal = true;
+          break;
+        }
+      }
+      if (isPlaying) {
+        for (let i = 0; i < eventTimes.flashTimes.length; i++) {
+          const diff = pbTime - eventTimes.flashTimes[i];
+          if (diff >= -0.1 && diff <= 1.2) {
+            nearFlashEvent = true;
+            break;
+          }
+        }
+      }
+    }
+
+    let verdictAgeSec = 999;
+    if (stadiumVerdict) {
+      verdictAgeSec = Math.max(0, (performance.now() - stadiumVerdict.triggeredAtMs) / 1000);
+    }
+
+    // Target crowd bounce amplitude & frequency
+    let targetAmp = 0.065;
+    let targetSpeedMul = 1.0;
+
+    if (nearGoal) {
+      targetAmp = 0.24;
+      targetSpeedMul = 2.35;
+    }
+
+    if (stadiumVerdict) {
+      if (stadiumVerdict.isPositiveCall) {
+        targetAmp = 0.34;
+        targetSpeedMul = 2.85;
+      } else {
+        targetAmp = 0.17;
+        targetSpeedMul = 1.9;
+      }
+    }
+
+    const damp = 1 - Math.exp(-dt * 4.5);
+    crowdAmpRef.current += (targetAmp - crowdAmpRef.current) * damp;
+    crowdSpeedMulRef.current += (targetSpeedMul - crowdSpeedMulRef.current) * damp;
+    crowdPhaseRef.current += dt * crowdSpeedMulRef.current;
+
     const mesh = crowdRef.current;
     if (mesh) {
       const arr = mesh.instanceMatrix.array as Float32Array;
+      const amp = crowdAmpRef.current;
+      const phaseAcc = crowdPhaseRef.current;
       for (let i = 0; i < crowdSeats.length; i++) {
         const s = crowdSeats[i];
-        arr[i * 16 + 13] = s.baseY + Math.sin(t * s.speed + s.phase) * 0.065;
+        arr[i * 16 + 13] = s.baseY + Math.sin(phaseAcc * s.speed + s.phase) * amp;
       }
       mesh.instanceMatrix.needsUpdate = true;
     }
 
+    // Corner Flags
     for (let i = 0; i < flagRefs.current.length; i++) {
       const flag = flagRefs.current[i];
       if (flag) {
         flag.rotation.y = Math.sin(t * 3.1 + i * 1.4) * 0.28 + 0.3;
       }
     }
+
+    // Camera Flashes in Stands
+    const verdictBurst = stadiumVerdict !== null && verdictAgeSec <= 2.5;
+    const isBurst = verdictBurst || nearFlashEvent;
+    const colorAttr = flashGeo.attributes.color as THREE.BufferAttribute;
+    const colorArr = colorAttr.array as Float32Array;
+
+    for (let i = 0; i < FLASH_COUNT; i++) {
+      const n = flashNodes[i];
+      const period = isBurst ? n.burstPeriod : n.period;
+      const pulseWindow = isBurst ? 0.14 : 0.095;
+      const localCycle = (t + n.phase) % period;
+      let brightness = 0;
+
+      if (localCycle < pulseWindow) {
+        const p = localCycle / pulseWindow;
+        // Sharp flash spike & fast decay
+        brightness = Math.sin(p * Math.PI) * (isBurst ? 3.2 : 1.7);
+      }
+
+      const idx = i * 3;
+      colorArr[idx] = brightness * 0.92;
+      colorArr[idx + 1] = brightness * 0.97;
+      colorArr[idx + 2] = brightness * 1.05;
+    }
+    colorAttr.needsUpdate = true;
   });
 
   const corners: Array<[number, number]> = [
@@ -413,11 +1023,15 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({ incident
     [-66, 0, 46],
   ];
 
+  const rraPosX = Math.min(34, Math.max(-34, fx));
+  const fogDensity = isMist ? 0.0062 : isDrizzle ? 0.0046 : 0.0036;
+  const fogColor = isMist ? '#081120' : '#060b16';
+
   return (
     <group name="stadium_environment">
       {/* Night Sky & Atmospheric Stadium Mist */}
       <color attach="background" args={['#050811']} />
-      <fogExp2 attach="fog" args={['#060b16', 0.0036]} />
+      <fogExp2 attach="fog" args={[fogColor, fogDensity]} />
       <mesh geometry={skyDomeGeo}>
         <meshBasicMaterial vertexColors side={THREE.BackSide} fog={false} />
       </mesh>
@@ -453,11 +1067,19 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({ incident
       {/* Outer Stadium Track & Turf Runoff Apron */}
       <mesh position={[0, -0.014, 0]} rotation={[-Math.PI * 0.5, 0, 0]} receiveShadow>
         <planeGeometry args={[146, 102]} />
-        <meshStandardMaterial color="#131b26" roughness={0.92} metalness={0.05} />
+        <meshStandardMaterial
+          color="#131b26"
+          roughness={isDrizzle ? 0.68 : 0.92}
+          metalness={isDrizzle ? 0.08 : 0.05}
+        />
       </mesh>
       <mesh position={[0, -0.006, 0]} rotation={[-Math.PI * 0.5, 0, 0]} receiveShadow>
         <planeGeometry args={[124, 84]} />
-        <meshStandardMaterial color="#1b542a" roughness={0.86} metalness={0.02} />
+        <meshStandardMaterial
+          color="#1b542a"
+          roughness={isDrizzle ? 0.58 : 0.86}
+          metalness={isDrizzle ? 0.07 : 0.02}
+        />
       </mesh>
 
       {/* Regulation 105m x 68m FIFA Pitch Plane at y = 0 */}
@@ -465,9 +1087,11 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({ incident
         <planeGeometry args={[PITCH.LENGTH, PITCH.WIDTH]} />
         <meshStandardMaterial
           map={pitchDiffuse}
+          normalMap={pitchNormal}
+          normalScale={pitchNormalScale}
           roughnessMap={pitchRoughness}
-          roughness={1.0}
-          metalness={0.02}
+          roughness={isDrizzle ? 0.62 : 0.96}
+          metalness={isDrizzle ? 0.08 : 0.02}
         />
       </mesh>
 
@@ -497,6 +1121,14 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({ incident
           </mesh>
         </group>
       ))}
+
+      {/* Pitchside Referee Review Area (RRA) Monitor & Stand */}
+      <PitchsideRraMonitor
+        position={[rraPosX, 0, 35.3]}
+        texture={rraMonitorTexture}
+        accentColor={statusAccentHex}
+        isOfrActive={jumbotronStatus === 'OFR_REVIEW'}
+      />
 
       {/* Illuminated Perimeter LED Ad Boards */}
       {([-36.8, 36.8] as const).map((zBoard, idx) => (
@@ -605,6 +1237,20 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({ incident
         </group>
       ))}
 
+      {/* Dual Live Stadium Jumbotrons (East Goal Roof & North Stand Roof) */}
+      <StadiumJumbotron
+        position={[64, 24.5, 0]}
+        rotationY={-Math.PI * 0.5}
+        texture={jumbotronTexture}
+        accentColor={statusAccentHex}
+      />
+      <StadiumJumbotron
+        position={[0, 24.5, -55]}
+        rotationY={0}
+        texture={jumbotronTexture}
+        accentColor={statusAccentHex}
+      />
+
       {/* InstancedMesh Animated 3D Crowd (~3,200 Spectators) */}
       <instancedMesh
         ref={crowdRef}
@@ -615,9 +1261,32 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({ incident
         <meshStandardMaterial roughness={0.78} metalness={0.05} />
       </instancedMesh>
 
-      {/* 4 Corner Floodlight Pylons + Volumetric Cones */}
+      {/* Stadium DSLR Camera Flashes Across Seating Tiers */}
+      <points geometry={flashGeo} frustumCulled={false}>
+        <pointsMaterial
+          map={flashSpriteTexture}
+          size={2.35}
+          sizeAttenuation
+          vertexColors
+          transparent
+          opacity={0.95}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </points>
+
+      {/* Atmospheric Mist / Drizzle Motes & Floodlight Rain Streaks */}
+      <StadiumAtmosphereParticles weather={weather} focusCenter={incident.focusCenter} />
+
+      {/* 4 Corner Floodlight Pylons + Volumetric Cones + Anamorphic Glare */}
       {floodlightPositions.map((pos, idx) => (
-        <FloodlightPylon key={`pylon_${idx}`} position={pos} aimAt={[0, 0, 0]} />
+        <FloodlightPylon
+          key={`pylon_${idx}`}
+          position={pos}
+          aimAt={[0, 0, 0]}
+          flareTexture={flareTexture}
+        />
       ))}
     </group>
   );

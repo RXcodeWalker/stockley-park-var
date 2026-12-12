@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { KitStyle, PITCH } from '../types/var';
+import { JumbotronStatus, KitStyle, PITCH } from '../types/var';
 
 const textureCache = new Map<string, THREE.CanvasTexture>();
 
@@ -688,6 +688,591 @@ export function createGoalNetTexture(): THREE.CanvasTexture {
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(10, 4);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Tangent-space normal map (1024x512, NoColorSpace) with mowed stripe
+ * directionality and high-frequency grass blade micro-ridges.
+ */
+export function createPitchNormalTexture(): THREE.CanvasTexture {
+  const key = 'pitch_normal_1024x512_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 1024;
+  const H = 512;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  // Precompute scalar turf blade height-field so central differences are fast and crisp
+  const heights = new Float32Array(W * H);
+  for (let py = 0; py < H; py++) {
+    const rowOffset = py * W;
+    for (let px = 0; px < W; px++) {
+      const fine = hash2d(px * 0.93, py * 0.93);
+      const tuft = hash2d(Math.floor(px * 0.35), Math.floor(py * 0.35));
+      const bladeWave =
+        Math.sin(px * 1.18 + tuft * 3.8) * 0.42 +
+        Math.cos(py * 1.32 + fine * 2.2) * 0.32;
+      heights[rowOffset + px] = fine * 0.58 + tuft * 0.24 + bladeWave * 0.35;
+    }
+  }
+
+  const img = ctx.createImageData(W, H);
+  const data = img.data;
+  const stripeCountX = 20;
+  const stripeCountZ = 14;
+  const microStrength = 0.55;
+
+  for (let py = 0; py < H; py++) {
+    const zNorm = py / H;
+    const worldZ = (zNorm - 0.5) * PITCH.WIDTH;
+    const zBand = Math.floor(zNorm * stripeCountZ) % 2;
+    const pyUp = py > 0 ? py - 1 : py;
+    const pyDn = py < H - 1 ? py + 1 : py;
+
+    for (let px = 0; px < W; px++) {
+      const xNorm = px / W;
+      const worldX = (xNorm - 0.5) * PITCH.LENGTH;
+      const xBand = Math.floor(xNorm * stripeCountX) % 2;
+      const pxL = px > 0 ? px - 1 : px;
+      const pxR = px < W - 1 ? px + 1 : px;
+
+      const hL = heights[py * W + pxL];
+      const hR = heights[py * W + pxR];
+      const hUp = heights[pyUp * W + px];
+      const hDn = heights[pyDn * W + px];
+
+      // Flatten relief slightly inside muddy/worn goalmouth & penalty spot regions
+      const goalMouthDist = Math.hypot((Math.abs(worldX) - 50.6) * 0.75, Math.abs(worldZ) * 0.55);
+      const wearFlatten = goalMouthDist < 2.6 ? 1 - (1 - goalMouthDist / 2.6) * 0.55 : 1.0;
+
+      // Tangent slopes + directional roller lean per mowed stripe
+      const mowBiasX = (xBand === 0 ? 0.14 : -0.14) * wearFlatten;
+      const mowBiasY = (zBand === 0 ? 0.045 : -0.045) * wearFlatten;
+
+      let nx = (hL - hR) * microStrength * wearFlatten + mowBiasX;
+      let ny = (hDn - hUp) * microStrength * wearFlatten + mowBiasY;
+      let nz = 1.0;
+
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+      nx *= invLen;
+      ny *= invLen;
+      nz *= invLen;
+
+      const idx = (py * W + px) * 4;
+      data[idx] = Math.max(0, Math.min(255, Math.round((nx * 0.5 + 0.5) * 255)));
+      data[idx + 1] = Math.max(0, Math.min(255, Math.round((ny * 0.5 + 0.5) * 255)));
+      data[idx + 2] = Math.max(0, Math.min(255, Math.round((nz * 0.5 + 0.5) * 255)));
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 8);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+interface JumbotronStatusStyle {
+  label: string;
+  bgStart: string;
+  bgEnd: string;
+  border: string;
+  text: string;
+}
+
+function getJumbotronStatusStyle(status: JumbotronStatus): JumbotronStatusStyle {
+  switch (status) {
+    case 'VAR_CHECKING':
+      return {
+        label: 'VAR CHECKING...',
+        bgStart: '#3b0764',
+        bgEnd: '#0e7490',
+        border: '#00e5ff',
+        text: '#ffffff',
+      };
+    case 'OFR_REVIEW':
+      return {
+        label: 'ON-FIELD REVIEW',
+        bgStart: '#b45309',
+        bgEnd: '#f59e0b',
+        border: '#fde047',
+        text: '#06080d',
+      };
+    case 'GOAL_AWARDED':
+      return {
+        label: 'GOAL AWARDED',
+        bgStart: '#047857',
+        bgEnd: '#10b981',
+        border: '#6ee7b7',
+        text: '#04120c',
+      };
+    case 'GOAL_DISALLOWED':
+      return {
+        label: 'GOAL DISALLOWED',
+        bgStart: '#9f1239',
+        bgEnd: '#ff2e4c',
+        border: '#fda4af',
+        text: '#ffffff',
+      };
+    case 'PENALTY':
+      return {
+        label: 'PENALTY',
+        bgStart: '#c2410c',
+        bgEnd: '#ff2e4c',
+        border: '#ffb300',
+        text: '#ffffff',
+      };
+    case 'NO_PENALTY':
+      return {
+        label: 'NO PENALTY',
+        bgStart: '#0369a1',
+        bgEnd: '#00e5ff',
+        border: '#bae6fd',
+        text: '#04101c',
+      };
+    case 'RED_CARD':
+      return {
+        label: 'RED CARD',
+        bgStart: '#7f1d1d',
+        bgEnd: '#dc2626',
+        border: '#fca5a5',
+        text: '#ffffff',
+      };
+    case 'YELLOW_CARD':
+      return {
+        label: 'YELLOW CARD',
+        bgStart: '#a16207',
+        bgEnd: '#facc15',
+        border: '#fef08a',
+        text: '#090d16',
+      };
+  }
+}
+
+/**
+ * Live illuminated Stadium Jumbotron LED scoreboard texture (1024x512).
+ */
+export function createJumbotronTexture(
+  homeCode: string,
+  awayCode: string,
+  homeScore: number,
+  awayScore: number,
+  minute: string,
+  status: JumbotronStatus,
+  headline: string,
+  homeColor = '#00e5ff',
+  awayColor = '#ff2e4c'
+): THREE.CanvasTexture {
+  const key = `jumbotron_${homeCode}_${awayCode}_${homeScore}_${awayScore}_${minute}_${status}_${headline}_${homeColor}_${awayColor}_v1`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 1024;
+  const H = 512;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const style = getJumbotronStatusStyle(status);
+
+  // LED cabinet deep backdrop
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#050811');
+  bg.addColorStop(0.5, '#0b1324');
+  bg.addColorStop(1, '#060913');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Outer perimeter accent frame
+  ctx.strokeStyle = style.border;
+  ctx.lineWidth = 6;
+  ctx.strokeRect(8, 8, W - 16, H - 16);
+
+  // Top Scoreboard Header Bar
+  ctx.fillStyle = '#0d1527';
+  ctx.fillRect(24, 24, W - 48, 152);
+  ctx.strokeStyle = '#1f2b3e';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(24, 24, W - 48, 152);
+
+  // Home color swatch & code
+  ctx.fillStyle = homeColor;
+  ctx.fillRect(36, 36, 20, 128);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '900 84px "Inter", "Segoe UI", Arial, sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillText(homeCode.toUpperCase(), 76, 102);
+
+  // Away color swatch & code
+  ctx.fillStyle = awayColor;
+  ctx.fillRect(W - 56, 36, 20, 128);
+  ctx.fillStyle = '#f8fafc';
+  ctx.textAlign = 'right';
+  ctx.fillText(awayCode.toUpperCase(), W - 76, 102);
+
+  // Center Score & Minute Module
+  ctx.fillStyle = '#06080d';
+  ctx.fillRect(W * 0.5 - 160, 34, 320, 132);
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(W * 0.5 - 160, 34, 320, 132);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 88px "Consolas", "Roboto Mono", monospace';
+  ctx.fillText(`${homeScore} - ${awayScore}`, W * 0.5, 92);
+
+  ctx.fillStyle = '#00e5ff';
+  ctx.font = '800 32px "Consolas", "Roboto Mono", monospace';
+  ctx.fillText(`${minute}  •  LIVE VOR`, W * 0.5, 146);
+
+  // Center Hero Status Banner
+  const bannerY = 198;
+  const bannerH = 166;
+  const bannerGrad = ctx.createLinearGradient(32, bannerY, W - 32, bannerY + bannerH);
+  bannerGrad.addColorStop(0, style.bgStart);
+  bannerGrad.addColorStop(0.5, style.bgEnd);
+  bannerGrad.addColorStop(1, style.bgStart);
+  ctx.fillStyle = bannerGrad;
+  ctx.fillRect(24, bannerY, W - 48, bannerH);
+
+  // Diagonal broadcast energy chevrons inside banner
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+  for (let x = 24; x < W - 48; x += 96) {
+    ctx.beginPath();
+    ctx.moveTo(x, bannerY);
+    ctx.lineTo(x + 36, bannerY);
+    ctx.lineTo(x - 10, bannerY + bannerH);
+    ctx.lineTo(x - 46, bannerY + bannerH);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = style.border;
+  ctx.lineWidth = 5;
+  ctx.strokeRect(24, bannerY, W - 48, bannerH);
+
+  ctx.fillStyle = style.text;
+  ctx.font = '900 74px "Inter", "Segoe UI", Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(style.label, W * 0.5, bannerY + bannerH * 0.52);
+
+  // Bottom Headline Ticker Strip
+  ctx.fillStyle = '#070b15';
+  ctx.fillRect(24, 384, W - 48, 102);
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(24, 384, W - 48, 102);
+
+  ctx.fillStyle = '#00e5ff';
+  ctx.fillRect(36, 400, 178, 70);
+  ctx.fillStyle = '#06080d';
+  ctx.font = '900 26px "Inter", "Segoe UI", Arial, sans-serif';
+  ctx.fillText('STOCKLEY VAR', 125, 436);
+
+  const cleanHeadline = headline.trim().toUpperCase();
+  const clippedHeadline =
+    cleanHeadline.length > 44 ? `${cleanHeadline.slice(0, 41)}...` : cleanHeadline;
+  const headlineSize = clippedHeadline.length > 30 ? 28 : 34;
+  ctx.fillStyle = '#f1f5f9';
+  ctx.textAlign = 'left';
+  ctx.font = `800 ${headlineSize}px "Inter", "Segoe UI", Arial, sans-serif`;
+  ctx.fillText(clippedHeadline, 236, 436);
+
+  // Subtle LED matrix scanlines
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+  for (let y = 0; y < H; y += 4) {
+    ctx.fillRect(0, y, W, 1);
+  }
+  for (let x = 0; x < W; x += 6) {
+    ctx.fillRect(x, 0, 1, H);
+  }
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Pitchside RRA (Referee Review Area) Monitor Screen texture (512x288).
+ */
+export function createRraMonitorTexture(
+  status: JumbotronStatus,
+  homeCode: string,
+  awayCode: string
+): THREE.CanvasTexture {
+  const key = `rra_monitor_${status}_${homeCode}_${awayCode}_v1`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 512;
+  const H = 288;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const style = getJumbotronStatusStyle(status);
+
+  ctx.fillStyle = '#050811';
+  ctx.fillRect(0, 0, W, H);
+
+  // Broadcast viewfinder corner brackets
+  ctx.strokeStyle = '#00e5ff';
+  ctx.lineWidth = 4;
+  const bLen = 28;
+  const pad = 14;
+  // Top-left
+  ctx.beginPath();
+  ctx.moveTo(pad, pad + bLen);
+  ctx.lineTo(pad, pad);
+  ctx.lineTo(pad + bLen, pad);
+  ctx.stroke();
+  // Top-right
+  ctx.beginPath();
+  ctx.moveTo(W - pad - bLen, pad);
+  ctx.lineTo(W - pad, pad);
+  ctx.lineTo(W - pad, pad + bLen);
+  ctx.stroke();
+  // Bottom-left
+  ctx.beginPath();
+  ctx.moveTo(pad, H - pad - bLen);
+  ctx.lineTo(pad, H - pad);
+  ctx.lineTo(pad + bLen, H - pad);
+  ctx.stroke();
+  // Bottom-right
+  ctx.beginPath();
+  ctx.moveTo(W - pad - bLen, H - pad);
+  ctx.lineTo(W - pad, H - pad);
+  ctx.lineTo(W - pad, H - pad - bLen);
+  ctx.stroke();
+
+  // Header
+  ctx.fillStyle = '#0d1527';
+  ctx.fillRect(24, 24, W - 48, 46);
+  ctx.fillStyle = '#00e5ff';
+  ctx.font = '900 22px "Consolas", "Roboto Mono", monospace';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillText('RRA MONITOR', 38, 48);
+  ctx.fillStyle = '#94a3b8';
+  ctx.textAlign = 'right';
+  ctx.fillText(`${homeCode} v ${awayCode}`, W - 38, 48);
+
+  // Status Box
+  ctx.fillStyle = style.bgEnd;
+  ctx.fillRect(28, 92, W - 56, 114);
+  ctx.strokeStyle = style.border;
+  ctx.lineWidth = 4;
+  ctx.strokeRect(28, 92, W - 56, 114);
+
+  ctx.fillStyle = style.text;
+  ctx.textAlign = 'center';
+  ctx.font = '900 38px "Inter", "Segoe UI", Arial, sans-serif';
+  ctx.fillText(style.label, W * 0.5, 150);
+
+  // Footer
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '700 18px "Consolas", "Roboto Mono", monospace';
+  ctx.fillText('REFEREE REVIEW AREA // VOR LIVE', W * 0.5, 244);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 4);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Crisp front-right shorts squad number badge texture (128x128).
+ */
+export function createShortsNumberTexture(
+  shortsColor: string,
+  accentColor: string,
+  number: number
+): THREE.CanvasTexture {
+  const key = `shorts_num_${shortsColor}_${accentColor}_${number}_v1`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 128;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  ctx.fillStyle = shortsColor;
+  ctx.fillRect(0, 0, S, S);
+
+  // Subtle fabric texture
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.08)';
+  for (let y = 0; y < S; y += 6) {
+    ctx.fillRect(0, y, S, 1);
+  }
+
+  // Shorts hem accent trim
+  ctx.fillStyle = accentColor;
+  ctx.fillRect(0, S - 14, S, 14);
+
+  if (number > 0) {
+    const isLight = getRelativeLuminance(shortsColor) > 0.52;
+    const fill = isLight ? '#0f172a' : '#f8fafc';
+    const stroke = isLight ? '#ffffff' : '#090d16';
+
+    ctx.font = '900 68px "Arial Narrow", "Roboto Condensed", Impact, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = stroke;
+    ctx.strokeText(String(number), S * 0.5, S * 0.48);
+    ctx.fillStyle = fill;
+    ctx.fillText(String(number), S * 0.5, S * 0.48);
+  }
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 4);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Soft radial mist/dust mote sprite texture (64x64).
+ */
+export function createSoftGlowSpriteTexture(): THREE.CanvasTexture {
+  const key = 'soft_glow_sprite_64_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 64;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const grad = ctx.createRadialGradient(S * 0.5, S * 0.5, 1, S * 0.5, S * 0.5, S * 0.5);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+  grad.addColorStop(0.35, 'rgba(220, 238, 255, 0.55)');
+  grad.addColorStop(1, 'rgba(200, 225, 255, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, S, S);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 2);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * 4-point starburst DSLR camera flash sprite texture (128x128).
+ */
+export function createCameraFlashSpriteTexture(): THREE.CanvasTexture {
+  const key = 'camera_flash_sprite_128_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 128;
+  const C = S * 0.5;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  ctx.clearRect(0, 0, S, S);
+
+  // Core halo
+  const halo = ctx.createRadialGradient(C, C, 1, C, C, C);
+  halo.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+  halo.addColorStop(0.22, 'rgba(224, 242, 254, 0.85)');
+  halo.addColorStop(0.55, 'rgba(186, 230, 253, 0.22)');
+  halo.addColorStop(1, 'rgba(186, 230, 253, 0.0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, S, S);
+
+  // Horizontal & vertical lens star spikes
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+  const hGrad = ctx.createLinearGradient(0, C, S, C);
+  hGrad.addColorStop(0, 'rgba(255,255,255,0)');
+  hGrad.addColorStop(0.5, 'rgba(255,255,255,0.95)');
+  hGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = hGrad;
+  ctx.fillRect(0, C - 3, S, 6);
+
+  const vGrad = ctx.createLinearGradient(C, 0, C, S);
+  vGrad.addColorStop(0, 'rgba(255,255,255,0)');
+  vGrad.addColorStop(0.5, 'rgba(255,255,255,0.95)');
+  vGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = vGrad;
+  ctx.fillRect(C - 3, 0, 6, S);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 2);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Horizontal anamorphic lens flare gradient bar (256x64) for stadium floodlights.
+ */
+export function createAnamorphicFlareTexture(): THREE.CanvasTexture {
+  const key = 'anamorphic_flare_256x64_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 256;
+  const H = 64;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  ctx.clearRect(0, 0, W, H);
+  const img = ctx.createImageData(W, H);
+  const data = img.data;
+
+  for (let py = 0; py < H; py++) {
+    const dy = (py / (H - 1)) * 2 - 1; // -1..1
+    const vFalloff = Math.exp(-dy * dy * 4.5);
+    for (let px = 0; px < W; px++) {
+      const dx = (px / (W - 1)) * 2 - 1; // -1..1
+      const hFalloff = Math.exp(-dx * dx * 3.8);
+      const core = Math.exp(-(dx * dx * 18 + dy * dy * 10));
+      const alpha = Math.min(1, vFalloff * hFalloff * 0.85 + core * 0.7);
+      const idx = (py * W + px) * 4;
+      data[idx] = Math.round(140 + core * 115);
+      data[idx + 1] = Math.round(220 + core * 35);
+      data[idx + 2] = 255;
+      data[idx + 3] = Math.round(alpha * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 2);
   textureCache.set(key, tex);
   return tex;
 }

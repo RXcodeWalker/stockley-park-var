@@ -1,17 +1,63 @@
 import React, { useEffect } from 'react';
 import {
   Award,
+  Calendar,
   CheckCircle2,
   Clock,
   Flame,
+  Layers,
   Play,
   Radio,
   ShieldCheck,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
-import { CaseSelectorModalProps } from '../types/ui';
+import { BlitzCategoryFilter, CaseSelectorModalProps } from '../types/ui';
 import { EvaluatedVerdict, VarCategory, VarIncident } from '../types/var';
+
+const BLITZ_CATEGORIES: {
+  filter: BlitzCategoryFilter;
+  label: string;
+  classes: string;
+}[] = [
+  {
+    filter: 'mixed',
+    label: 'MIXED',
+    classes:
+      'bg-violet-500/20 border-violet-400/60 text-violet-100 hover:bg-violet-500/35',
+  },
+  {
+    filter: 'offside',
+    label: 'OFFSIDE',
+    classes:
+      'bg-cyan-500/15 border-cyan-400/50 text-cyan-200 hover:bg-cyan-500/30',
+  },
+  {
+    filter: 'penalty',
+    label: 'PENALTY',
+    classes:
+      'bg-amber-500/15 border-amber-400/50 text-amber-200 hover:bg-amber-500/30',
+  },
+  {
+    filter: 'handball',
+    label: 'HANDBALL',
+    classes:
+      'bg-orange-500/15 border-orange-400/50 text-orange-200 hover:bg-orange-500/30',
+  },
+  {
+    filter: 'red_card',
+    label: 'RED CARD',
+    classes:
+      'bg-rose-500/15 border-rose-400/50 text-rose-200 hover:bg-rose-500/30',
+  },
+  {
+    filter: 'goal_line',
+    label: 'BYLINE',
+    classes:
+      'bg-emerald-500/15 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30',
+  },
+];
 
 function formatCategoryChip(category: VarCategory): {
   label: string;
@@ -106,6 +152,7 @@ function getCareerRank(
 }
 
 function extractCheckSeconds(verdict: EvaluatedVerdict): number | null {
+  if (verdict.checkSec !== undefined) return Math.round(verdict.checkSec);
   const fromSpeed = /\((\d+)s\)/.exec(verdict.speedBonusNote);
   if (fromSpeed) return parseInt(fromSpeed[1], 10);
   const tempoItem = verdict.processChecklist.find((p) =>
@@ -123,6 +170,8 @@ export const CaseSelectorModal: React.FC<CaseSelectorModalProps> = ({
   currentIncidentId,
   career,
   onSelectIncident,
+  onStartBlitz,
+  onOpenMatchdaySummary,
   onClose,
 }) => {
   useEffect(() => {
@@ -148,6 +197,12 @@ export const CaseSelectorModal: React.FC<CaseSelectorModalProps> = ({
       : null;
 
   const rank = getCareerRank(completedCount, accuracyPct);
+
+  const mdEntries = career.matchday?.entries ?? [];
+  const mdTarget = career.matchday?.targetMatches ?? 5;
+  const mdNumber = career.matchday?.matchdayNumber ?? 1;
+  const blitzCompleted = career.blitzCompleted ?? 0;
+  const blitzCorrect = career.blitzCorrect ?? 0;
 
   return (
     <div
@@ -245,119 +300,209 @@ export const CaseSelectorModal: React.FC<CaseSelectorModalProps> = ({
           </div>
         </div>
 
-        {/* 10 Matchday Incidents Grid */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
-          {incidents.map((inc) => {
-            const isCurrent = inc.id === currentIncidentId;
-            const prevResult = career.resultsById[inc.id];
-            const catChip = formatCategoryChip(inc.category);
-
-            return (
-              <button
-                key={inc.id}
-                type="button"
-                onClick={() => onSelectIncident(inc.id)}
-                className={`text-left p-3 rounded-sm border transition-all flex flex-col gap-2 group ${
-                  isCurrent
-                    ? 'bg-cyan-500/15 border-[#00e5ff] shadow-[0_0_16px_rgba(0,229,255,0.18)]'
-                    : 'bg-[#06080d] border-[#1f2b3e] hover:bg-[#141c2b] hover:border-cyan-500/50'
-                }`}
-              >
-                {/* Card Top: Case Number, Category, Difficulty, Active/Completion */}
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono text-[11px] font-bold text-slate-400">
-                      #{String(inc.index).padStart(2, '0')}
-                    </span>
-                    <span
-                      className={`px-1.5 py-[1px] border rounded-[2px] font-mono text-[9px] font-bold tracking-wider ${catChip.classes}`}
-                    >
-                      {catChip.label}
-                    </span>
-                    <span
-                      className={`px-1.5 py-[1px] border rounded-[2px] font-mono text-[9px] font-bold ${getDifficultyBadge(
-                        inc.difficulty
-                      )}`}
-                    >
-                      {inc.difficulty}
-                    </span>
+        {/* Scrollable Body: Blitz Launcher + Matchday Weekend Bar + Curated Cases Grid */}
+        <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 flex flex-col gap-3">
+          {/* VAR BLITZ — ENDLESS PROCEDURAL MODE LAUNCHER PANEL */}
+          <div className="bg-gradient-to-r from-violet-950/60 via-[#0d121c] to-[#06080d] border border-violet-500/45 rounded-sm p-3 flex flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-sm bg-violet-500/20 border border-violet-400/60 flex items-center justify-center">
+                  <Zap className="w-4 h-4 text-[#ffb300]" />
+                </div>
+                <div>
+                  <div className="font-mono text-[9px] font-bold tracking-widest text-violet-300 uppercase">
+                    ENDLESS PROCEDURAL GENERATOR // RANDOMIZED 3D PHYSICS
                   </div>
+                  <h3 className="font-display text-lg font-extrabold tracking-wider uppercase text-white leading-none mt-0.5">
+                    VAR BLITZ &mdash; ENDLESS PROCEDURAL MODE
+                  </h3>
+                </div>
+              </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {isCurrent && (
-                      <span className="px-1.5 py-0.5 bg-[#00e5ff] text-slate-950 rounded-[2px] font-mono text-[9px] font-extrabold tracking-wider flex items-center gap-1">
-                        <Play className="w-2.5 h-2.5 fill-current" />
-                        ACTIVE
+              <div className="font-mono text-[10px] text-slate-300 bg-[#06080d] border border-[#1f2b3e] px-2.5 py-1 rounded-sm">
+                BLITZ SOLVED:{' '}
+                <span className="text-violet-300 font-bold tabular-nums">
+                  {blitzCorrect}/{blitzCompleted}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-mono text-[9px] font-bold tracking-wider text-slate-400 uppercase mr-1">
+                LAUNCH CATEGORY:
+              </span>
+              {BLITZ_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.filter}
+                  type="button"
+                  onClick={() => onStartBlitz(cat.filter)}
+                  className={`px-2.5 py-1 border rounded-sm font-mono text-[10px] font-extrabold tracking-wider flex items-center gap-1 transition-all ${cat.classes}`}
+                >
+                  <Zap className="w-3 h-3" />
+                  <span>{cat.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* MATCHDAY WEEKEND (X/5) STATUS BAR */}
+          <div className="bg-[#06080d] border border-[#1f2b3e] rounded-sm px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex items-center gap-1.5 font-mono text-xs font-bold text-white">
+                <Calendar className="w-4 h-4 text-[#00e5ff]" />
+                <span>
+                  MATCHDAY WEEKEND #{mdNumber} ({mdEntries.length}/{mdTarget})
+                </span>
+              </div>
+              <div className="flex items-center gap-1">
+                {Array.from({ length: mdTarget }).map((_, idx) => {
+                  const entry = mdEntries[idx];
+                  return (
+                    <span
+                      key={idx}
+                      className={`w-5 h-2 rounded-[1px] border ${
+                        entry
+                          ? entry.verdict.isDecisionCorrect
+                            ? 'bg-emerald-400 border-emerald-200'
+                            : 'bg-rose-500 border-rose-300'
+                          : 'bg-[#141c2b] border-[#1f2b3e]'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenMatchdaySummary}
+              className="px-3 py-1 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/55 text-cyan-200 rounded-sm font-mono text-[10px] font-bold tracking-wider transition-colors"
+            >
+              OPEN MATCHDAY REVIEW &rarr;
+            </button>
+          </div>
+
+          {/* 12 Curated Matchday Incidents Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {incidents.map((inc) => {
+              const isCurrent = inc.id === currentIncidentId;
+              const prevResult = career.resultsById[inc.id];
+              const catChip = formatCategoryChip(inc.category);
+              const hasMultiPhase = Boolean(inc.appPhases && inc.appPhases.length > 0);
+
+              return (
+                <button
+                  key={inc.id}
+                  type="button"
+                  onClick={() => onSelectIncident(inc.id)}
+                  className={`text-left p-3 rounded-sm border transition-all flex flex-col gap-2 group ${
+                    isCurrent
+                      ? 'bg-cyan-500/15 border-[#00e5ff] shadow-[0_0_16px_rgba(0,229,255,0.18)]'
+                      : 'bg-[#06080d] border-[#1f2b3e] hover:bg-[#141c2b] hover:border-cyan-500/50'
+                  }`}
+                >
+                  {/* Card Top: Case Number, Category, Difficulty, Multi-Phase APP, Active/Completion */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono text-[11px] font-bold text-slate-400">
+                        #{String(inc.index).padStart(2, '0')}
                       </span>
-                    )}
-                    {prevResult && (
                       <span
-                        className={`px-1.5 py-0.5 border rounded-[2px] font-mono text-[9px] font-extrabold flex items-center gap-1 ${getGradeBadgeClasses(
-                          prevResult.kmiGrade
+                        className={`px-1.5 py-[1px] border rounded-[2px] font-mono text-[9px] font-bold tracking-wider ${catChip.classes}`}
+                      >
+                        {catChip.label}
+                      </span>
+                      <span
+                        className={`px-1.5 py-[1px] border rounded-[2px] font-mono text-[9px] font-bold ${getDifficultyBadge(
+                          inc.difficulty
                         )}`}
                       >
-                        {prevResult.isDecisionCorrect ? (
-                          <CheckCircle2 className="w-2.5 h-2.5" />
-                        ) : (
-                          <XCircle className="w-2.5 h-2.5" />
-                        )}
-                        {prevResult.kmiGrade} · {prevResult.totalScore}/100
+                        {inc.difficulty}
                       </span>
-                    )}
+                      {hasMultiPhase && (
+                        <span className="px-1.5 py-[1px] border rounded-[2px] font-mono text-[9px] font-bold bg-violet-500/20 text-violet-200 border-violet-400/50 flex items-center gap-1">
+                          <Layers className="w-2.5 h-2.5" />
+                          MULTI-PHASE APP
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isCurrent && (
+                        <span className="px-1.5 py-0.5 bg-[#00e5ff] text-slate-950 rounded-[2px] font-mono text-[9px] font-extrabold tracking-wider flex items-center gap-1">
+                          <Play className="w-2.5 h-2.5 fill-current" />
+                          ACTIVE
+                        </span>
+                      )}
+                      {prevResult && (
+                        <span
+                          className={`px-1.5 py-0.5 border rounded-[2px] font-mono text-[9px] font-extrabold flex items-center gap-1 ${getGradeBadgeClasses(
+                            prevResult.kmiGrade
+                          )}`}
+                        >
+                          {prevResult.isDecisionCorrect ? (
+                            <CheckCircle2 className="w-2.5 h-2.5" />
+                          ) : (
+                            <XCircle className="w-2.5 h-2.5" />
+                          )}
+                          {prevResult.kmiGrade} · {prevResult.totalScore}/100
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
 
-                {/* Match Fixture & Kit Colors */}
-                <div className="flex items-center justify-between gap-2 bg-[#0d121c] border border-[#1f2b3e] rounded-sm px-2.5 py-1.5">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2 h-4 rounded-[1px] shrink-0 border border-white/15"
-                      style={{ backgroundColor: inc.homeTeam.kit.primary }}
-                    />
-                    <span className="font-display text-sm font-bold text-white truncate">
-                      {inc.homeTeam.name}
+                  {/* Match Fixture & Kit Colors */}
+                  <div className="flex items-center justify-between gap-2 bg-[#0d121c] border border-[#1f2b3e] rounded-sm px-2.5 py-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2 h-4 rounded-[1px] shrink-0 border border-white/15"
+                        style={{ backgroundColor: inc.homeTeam.kit.primary }}
+                      />
+                      <span className="font-display text-sm font-bold text-white truncate">
+                        {inc.homeTeam.name}
+                      </span>
+                      <span className="px-1.5 py-[1px] bg-[#141c2b] rounded-[2px] font-mono text-xs font-extrabold text-cyan-300 shrink-0">
+                        {inc.homeTeam.score} - {inc.awayTeam.score}
+                      </span>
+                      <span className="font-display text-sm font-bold text-white truncate">
+                        {inc.awayTeam.name}
+                      </span>
+                      <span
+                        className="w-2 h-4 rounded-[1px] shrink-0 border border-white/15"
+                        style={{ backgroundColor: inc.awayTeam.kit.primary }}
+                      />
+                    </div>
+                    <span className="font-mono text-[11px] font-bold text-[#ffb300] shrink-0">
+                      {inc.minute}
                     </span>
-                    <span className="px-1.5 py-[1px] bg-[#141c2b] rounded-[2px] font-mono text-xs font-extrabold text-cyan-300 shrink-0">
-                      {inc.homeTeam.score} - {inc.awayTeam.score}
-                    </span>
-                    <span className="font-display text-sm font-bold text-white truncate">
-                      {inc.awayTeam.name}
-                    </span>
-                    <span
-                      className="w-2 h-4 rounded-[1px] shrink-0 border border-white/15"
-                      style={{ backgroundColor: inc.awayTeam.kit.primary }}
-                    />
                   </div>
-                  <span className="font-mono text-[11px] font-bold text-[#ffb300] shrink-0">
-                    {inc.minute}
-                  </span>
-                </div>
 
-                {/* Title & Subtitle */}
-                <div>
-                  <h3 className="font-display text-lg font-bold tracking-wide uppercase text-slate-100 group-hover:text-cyan-300 transition-colors leading-tight">
-                    {inc.title}
-                  </h3>
-                  <p className="font-sans text-xs text-slate-400 line-clamp-1 mt-0.5">
-                    {inc.subtitle} · {inc.stadium}
-                  </p>
-                </div>
+                  {/* Title & Subtitle */}
+                  <div>
+                    <h3 className="font-display text-lg font-bold tracking-wide uppercase text-slate-100 group-hover:text-cyan-300 transition-colors leading-tight">
+                      {inc.title}
+                    </h3>
+                    <p className="font-sans text-xs text-slate-400 line-clamp-1 mt-0.5">
+                      {inc.subtitle} · {inc.stadium}
+                    </p>
+                  </div>
 
-                {/* On-Field Context Footer */}
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#1f2b3e]/70 font-mono text-[10px]">
-                  <span className="text-slate-400 truncate">
-                    ON-FIELD:{' '}
-                    <span className="text-slate-200 font-semibold">
-                      {inc.onFieldCall.decision}
+                  {/* On-Field Context Footer */}
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#1f2b3e]/70 font-mono text-[10px]">
+                    <span className="text-slate-400 truncate">
+                      ON-FIELD:{' '}
+                      <span className="text-slate-200 font-semibold">
+                        {inc.onFieldCall.decision}
+                      </span>
                     </span>
-                  </span>
-                  <span className="text-cyan-400 font-bold shrink-0 group-hover:translate-x-0.5 transition-transform">
-                    LOAD FEED &rarr;
-                  </span>
-                </div>
-              </button>
-            );
-          })}
+                    <span className="text-cyan-400 font-bold shrink-0 group-hover:translate-x-0.5 transition-transform">
+                      LOAD FEED &rarr;
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
     </div>

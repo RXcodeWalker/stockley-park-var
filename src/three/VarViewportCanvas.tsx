@@ -10,19 +10,17 @@ import {
   VarViewportCanvasProps,
   ViewportZoomState,
 } from '../types/ui';
-import { ActiveVarTool, CameraId, CameraPreset, PITCH, VarIncident } from '../types/var';
+import { CameraId, CameraPreset, PITCH, VarIncident } from '../types/var';
 import { BallMesh } from './BallMesh';
 import { PlayerRig } from './PlayerRig';
 import { StadiumEnvironment } from './StadiumEnvironment';
+import { TurfEffects3D } from './TurfEffects3D';
 import { VarToolsOverlay3D } from './VarToolsOverlay3D';
 
 const PITCH_PLANE = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
 function findCameraPreset(incident: VarIncident, camId: CameraId): CameraPreset {
-  return (
-    incident.cameras.find((c) => c.id === camId) ??
-    incident.cameras[0]
-  );
+  return incident.cameras.find((c) => c.id === camId) ?? incident.cameras[0];
 }
 
 function clampZoomState(next: ViewportZoomState): ViewportZoomState {
@@ -112,25 +110,37 @@ const SingleCameraDriver: React.FC<SingleCameraDriverProps> = ({
   return null;
 };
 
-interface QuadCameraRendererProps {
+interface MultiViewCameraRendererProps {
+  viewMode: 'dual' | 'quad';
   incident: VarIncident;
+  dualCameraIds: [CameraId, CameraId];
   quadCameraIds: [CameraId, CameraId, CameraId, CameraId];
   playbackRef: React.MutableRefObject<PlaybackRefState>;
 }
 
-const QuadCameraRenderer: React.FC<QuadCameraRendererProps> = ({
+const MultiViewCameraRenderer: React.FC<MultiViewCameraRendererProps> = ({
+  viewMode,
   incident,
+  dualCameraIds,
   quadCameraIds,
   playbackRef,
 }) => {
   const { gl, scene, size } = useThree();
 
-  const quadCameras = useMemo(
+  const paneCameras = useMemo(
     () => [0, 1, 2, 3].map(() => new THREE.PerspectiveCamera(40, 1.77, 0.1, 450)),
     []
   );
 
-  // Restore full viewport & scissor state when exiting quad view
+  // Pre-allocated scissor rectangles [x, y, w, h] for zero per-frame allocations
+  const rectsRef = useRef<Array<[number, number, number, number]>>([
+    [0, 0, 1, 1],
+    [0, 0, 1, 1],
+    [0, 0, 1, 1],
+    [0, 0, 1, 1],
+  ]);
+
+  // Restore full viewport & scissor state when exiting multi-view
   useEffect(() => {
     return () => {
       gl.setScissorTest(false);
@@ -144,27 +154,64 @@ const QuadCameraRenderer: React.FC<QuadCameraRendererProps> = ({
     const halfW = Math.floor(w * 0.5);
     const halfH = Math.floor(h * 0.5);
     const timeSec = playbackRef.current.timeSec;
+    const rects = rectsRef.current;
+    const paneCount = viewMode === 'dual' ? 2 : 4;
 
-    // WebGL viewport origin (0,0) is bottom-left:
-    // [TopLeft, TopRight, BottomLeft, BottomRight]
-    const rects: Array<[number, number, number, number]> = [
-      [0, halfH, halfW, h - halfH],
-      [halfW, halfH, w - halfW, h - halfH],
-      [0, 0, halfW, halfH],
-      [halfW, 0, w - halfW, halfH],
-    ];
+    // WebGL viewport origin (0,0) is bottom-left
+    if (viewMode === 'dual') {
+      // [Left, Right]
+      rects[0][0] = 0;
+      rects[0][1] = 0;
+      rects[0][2] = halfW;
+      rects[0][3] = h;
+
+      rects[1][0] = halfW;
+      rects[1][1] = 0;
+      rects[1][2] = w - halfW;
+      rects[1][3] = h;
+    } else {
+      // [TopLeft, TopRight, BottomLeft, BottomRight]
+      rects[0][0] = 0;
+      rects[0][1] = halfH;
+      rects[0][2] = halfW;
+      rects[0][3] = h - halfH;
+
+      rects[1][0] = halfW;
+      rects[1][1] = halfH;
+      rects[1][2] = w - halfW;
+      rects[1][3] = h - halfH;
+
+      rects[2][0] = 0;
+      rects[2][1] = 0;
+      rects[2][2] = halfW;
+      rects[2][3] = halfH;
+
+      rects[3][0] = halfW;
+      rects[3][1] = 0;
+      rects[3][2] = w - halfW;
+      rects[3][3] = halfH;
+    }
 
     const prevAutoClear = gl.autoClear;
+    const prevToneMapping = gl.toneMapping;
+    gl.setRenderTarget(null);
+    gl.toneMapping = THREE.ACESFilmicToneMapping;
     gl.autoClear = false;
     gl.setScissorTest(false);
     gl.setViewport(0, 0, w, h);
     gl.clear(true, true, true);
     gl.setScissorTest(true);
 
-    for (let i = 0; i < 4; i++) {
-      const [rx, ry, rw, rh] = rects[i];
-      const preset = findCameraPreset(incident, quadCameraIds[i]);
-      const cam = quadCameras[i];
+    for (let i = 0; i < paneCount; i++) {
+      const rx = rects[i][0];
+      const ry = rects[i][1];
+      const rw = rects[i][2];
+      const rh = rects[i][3];
+      if (rw <= 0 || rh <= 0) continue;
+
+      const camId = viewMode === 'dual' ? dualCameraIds[i] : quadCameraIds[i];
+      const preset = findCameraPreset(incident, camId);
+      const cam = paneCameras[i];
       if (!preset) continue;
 
       applyCameraPresetPose(cam, preset, incident, timeSec, rw / Math.max(1, rh));
@@ -175,6 +222,7 @@ const QuadCameraRenderer: React.FC<QuadCameraRendererProps> = ({
     }
 
     gl.setScissorTest(false);
+    gl.toneMapping = prevToneMapping;
     gl.autoClear = prevAutoClear;
   }, 1);
 
@@ -257,13 +305,43 @@ const InteractionBridge: React.FC<InteractionBridgeProps> = ({
   return null;
 };
 
+interface StaticPostProcessingProps {
+  enabled: boolean;
+}
+
+const StaticPostProcessing: React.FC<StaticPostProcessingProps> = React.memo(({ enabled }) => {
+  const effects = useMemo(
+    () => [
+      <Bloom
+        key="bloom"
+        mipmapBlur
+        luminanceThreshold={1.05}
+        luminanceSmoothing={0.2}
+        intensity={0.75}
+      />,
+      <Vignette key="vignette" eskil={false} offset={0.2} darkness={0.44} />,
+      <ToneMapping key="tonemap" mode={ToneMappingMode.ACES_FILMIC} />,
+    ],
+    []
+  );
+
+  return (
+    <EffectComposer enabled={enabled} multisampling={0} enableNormalPass={false}>
+      {effects}
+    </EffectComposer>
+  );
+});
+StaticPostProcessing.displayName = 'StaticPostProcessing';
+
 export const VarViewportCanvas: React.FC<VarViewportCanvasProps> = ({
   incident,
   playbackRef,
   viewMode,
   activeCameraId,
+  dualCameraIds,
   quadCameraIds,
   onSelectCamera,
+  onFocusPaneCamera,
   onSelectViewMode,
   activeTool,
   calibration,
@@ -272,6 +350,9 @@ export const VarViewportCanvas: React.FC<VarViewportCanvasProps> = ({
   onCalibratePoint,
   onHoverPoint,
   onCanvasReady,
+  broadcastOverlay,
+  stadiumVerdict,
+  timelineEvents,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const actorsGroupRef = useRef<THREE.Group>(null);
@@ -299,9 +380,9 @@ export const VarViewportCanvas: React.FC<VarViewportCanvasProps> = ({
     isPanning: false,
   });
 
-  // Clear hover preview when switching to inspect or quad mode
+  // Clear hover preview when switching to inspect or multi-view modes
   useEffect(() => {
-    if (activeTool === 'inspect' || viewMode === 'quad') {
+    if (activeTool === 'inspect' || viewMode !== 'single') {
       setHoverWorldPos(null);
       onHoverPoint?.(null);
     }
@@ -403,6 +484,21 @@ export const VarViewportCanvas: React.FC<VarViewportCanvasProps> = ({
 
       if (!wasClick) return;
 
+      if (viewMode === 'dual' && containerRef.current) {
+        const rect = containerRef.current.getBoundingClientRect();
+        const relX = e.clientX - rect.left;
+        const paneIdx = relX < rect.width * 0.5 ? 0 : 1;
+        const selectedCam = dualCameraIds[paneIdx];
+        if (selectedCam) {
+          if (onFocusPaneCamera) {
+            onFocusPaneCamera(selectedCam);
+          } else {
+            onSelectCamera(selectedCam);
+          }
+        }
+        return;
+      }
+
       if (viewMode === 'quad' && containerRef.current) {
         const rect = containerRef.current.getBoundingClientRect();
         const relX = e.clientX - rect.left;
@@ -425,7 +521,31 @@ export const VarViewportCanvas: React.FC<VarViewportCanvasProps> = ({
         }
       }
     },
-    [viewMode, quadCameraIds, onSelectCamera, onSelectViewMode, activeTool, onCalibratePoint]
+    [
+      viewMode,
+      dualCameraIds,
+      quadCameraIds,
+      onFocusPaneCamera,
+      onSelectCamera,
+      onSelectViewMode,
+      activeTool,
+      onCalibratePoint,
+    ]
+  );
+
+  const handleDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (viewMode !== 'dual' || !containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      const relX = e.clientX - rect.left;
+      const paneIdx = relX < rect.width * 0.5 ? 0 : 1;
+      const selectedCam = dualCameraIds[paneIdx];
+      if (selectedCam) {
+        onSelectCamera(selectedCam);
+        onSelectViewMode('single');
+      }
+    },
+    [viewMode, dualCameraIds, onSelectCamera, onSelectViewMode]
   );
 
   const handlePointerLeave = useCallback(() => {
@@ -440,7 +560,7 @@ export const VarViewportCanvas: React.FC<VarViewportCanvasProps> = ({
     (incident.lineOverlayType === 'byline' || incident.lineOverlayType === 'goal_line');
 
   const cursorClass =
-    viewMode === 'quad'
+    viewMode === 'quad' || viewMode === 'dual'
       ? 'cursor-pointer'
       : activeTool !== 'inspect'
         ? 'cursor-crosshair'
@@ -456,6 +576,7 @@ export const VarViewportCanvas: React.FC<VarViewportCanvasProps> = ({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onDoubleClick={handleDoubleClick}
       onPointerLeave={handlePointerLeave}
       onContextMenu={(e) => e.preventDefault()}
     >
@@ -470,10 +591,25 @@ export const VarViewportCanvas: React.FC<VarViewportCanvasProps> = ({
           toneMappingExposure: 1.15,
         }}
         onCreated={({ gl }) => {
+          gl.domElement.addEventListener('webglcontextlost', (ev) => {
+            ev.preventDefault();
+          });
           onCanvasReady?.(gl.domElement);
         }}
       >
-        <StadiumEnvironment incident={incident} />
+        <StadiumEnvironment
+          incident={incident}
+          stadiumVerdict={stadiumVerdict}
+          timelineEvents={timelineEvents}
+          playbackRef={playbackRef}
+        />
+
+        {/* Deterministic Turf & Impact Effects (Divots, Spray, Chalk, Shock Rings) */}
+        <TurfEffects3D
+          incident={incident}
+          playbackRef={playbackRef}
+          timelineEvents={timelineEvents}
+        />
 
         {/* Articulated 3D Players & Officials */}
         <group ref={actorsGroupRef} name="incident_actors">
@@ -485,7 +621,10 @@ export const VarViewportCanvas: React.FC<VarViewportCanvasProps> = ({
               awayKit={incident.awayTeam.kit}
               playbackRef={playbackRef}
               saotEnabled={calibration.saotEnabled}
-              showKeySubjectRing={activeTool === 'offside_defender' || activeTool === 'offside_attacker'}
+              showKeySubjectRing={
+                activeTool === 'offside_defender' || activeTool === 'offside_attacker'
+              }
+              stadiumVerdict={stadiumVerdict}
             />
           ))}
         </group>
@@ -508,31 +647,24 @@ export const VarViewportCanvas: React.FC<VarViewportCanvasProps> = ({
         <InteractionBridge actorsGroupRef={actorsGroupRef} raycastFnRef={raycastFnRef} />
 
         {viewMode === 'single' ? (
-          <>
-            <SingleCameraDriver
-              incident={incident}
-              activeCameraId={activeCameraId}
-              playbackRef={playbackRef}
-              zoomState={zoomState}
-            />
-            <EffectComposer multisampling={4} enableNormalPass={false}>
-              <Bloom
-                mipmapBlur
-                luminanceThreshold={1.05}
-                luminanceSmoothing={0.2}
-                intensity={0.75}
-              />
-              <Vignette eskil={false} offset={0.22} darkness={0.42} />
-              <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
-            </EffectComposer>
-          </>
-        ) : (
-          <QuadCameraRenderer
+          <SingleCameraDriver
             incident={incident}
+            activeCameraId={activeCameraId}
+            playbackRef={playbackRef}
+            zoomState={zoomState}
+          />
+        ) : (
+          <MultiViewCameraRenderer
+            viewMode={viewMode}
+            incident={incident}
+            dualCameraIds={dualCameraIds}
             quadCameraIds={quadCameraIds}
             playbackRef={playbackRef}
           />
         )}
+
+        {/* Keep single EffectComposer instance & passes alive for Canvas lifetime */}
+        <StaticPostProcessing enabled={viewMode === 'single'} />
       </Canvas>
     </div>
   );

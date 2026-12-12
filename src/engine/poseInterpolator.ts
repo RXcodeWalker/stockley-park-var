@@ -341,6 +341,43 @@ export function getPresetJoints(preset: PosePresetName = 'idle', stridePhase = 0
         rightElbowPitch: -0.1,
       });
 
+    case 'refOfrSignal':
+      return makePose({
+        torsoPitch: 0.04,
+        headPitch: -0.05,
+        leftShoulderPitch: 1.48,
+        leftShoulderRoll: 0.08,
+        leftElbowPitch: -1.56,
+        rightShoulderPitch: 1.48,
+        rightShoulderRoll: -0.08,
+        rightElbowPitch: -1.56,
+      });
+
+    case 'refYellowCard':
+      return makePose({
+        torsoPitch: -0.04,
+        headPitch: -0.08,
+        leftShoulderPitch: 0.06,
+        leftShoulderRoll: 0.16,
+        leftElbowPitch: -0.35,
+        rightShoulderPitch: 2.86,
+        rightShoulderRoll: -0.1,
+        rightElbowPitch: -0.18,
+      });
+
+    case 'refRedCard':
+      return makePose({
+        torsoPitch: -0.07,
+        torsoYaw: -0.08,
+        headPitch: -0.1,
+        leftShoulderPitch: -0.14,
+        leftShoulderRoll: 0.22,
+        leftElbowPitch: -0.42,
+        rightShoulderPitch: 2.98,
+        rightShoulderRoll: -0.08,
+        rightElbowPitch: -0.1,
+      });
+
     case 'celebrate':
       return makePose({
         torsoPitch: -0.1,
@@ -577,4 +614,21 @@ export function getBodyLandmarkWorldPos(
   const ankleY = Math.max(0.06, kneeY - Math.cos(shinAngle) * shinLen);
   const toeX = ankleX + 0.14;
   return toWorld(toeX, ankleY, sideZ);
+}
+
+export type BodyLandmarkPart =
+  | 'head'
+  | 'rightShoulder'
+  | 'leftShoulder'
+  | 'rightFoot'
+  | 'leftFoot'
+  | 'pelvis';
+
+export function getActorLandmarkAtTime(
+  actor: ActorConfig,
+  timeSec: number,
+  part: BodyLandmarkPart
+): [number, number, number] {
+  const pose = evaluateActorPose(actor, timeSec);
+  return getBodyLandmarkWorldPos(pose, part);
 }

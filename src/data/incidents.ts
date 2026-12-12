@@ -1,10 +1,13 @@
 import { VarIncident } from '../types/var';
 import { INCIDENTS_PART_1 } from './incidentsPart1';
 import { INCIDENTS_PART_2 } from './incidentsPart2';
+import { INCIDENTS_PART_3 } from './incidentsPart3';
 
-export const INCIDENTS: VarIncident[] = [...INCIDENTS_PART_1, ...INCIDENTS_PART_2].sort(
-  (a, b) => a.index - b.index
-);
+export const INCIDENTS: VarIncident[] = [
+  ...INCIDENTS_PART_1,
+  ...INCIDENTS_PART_2,
+  ...INCIDENTS_PART_3,
+].sort((a, b) => a.index - b.index);
 
 export function getIncidentById(id: string): VarIncident {
   const found = INCIDENTS.find((incident) => incident.id === id);

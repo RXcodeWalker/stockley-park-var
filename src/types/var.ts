@@ -60,7 +60,12 @@ export type PosePresetName =
   | 'refWhistle'
   | 'refPointSpot'
   | 'refWavePlayOn'
+  | 'refOfrSignal'
+  | 'refYellowCard'
+  | 'refRedCard'
   | 'celebrate';
+
+export type HairStyleName = 'short' | 'fade' | 'curly' | 'buzz' | 'slick' | 'ponytail';
 
 export interface PlayerKeyframe {
   t: number;
@@ -92,9 +97,12 @@ export interface ActorConfig {
   team: TeamId;
   skinTone: string;
   hairColor: string;
+  hairStyle?: HairStyleName;
   bootColor: string;
   glovesColor?: string;
   isKeySubject?: boolean;
+  isCaptain?: boolean;
+  hasShinPads?: boolean;
   keyframes: PlayerKeyframe[];
 }
 
@@ -204,6 +212,37 @@ export interface FanReactionOutcome {
   posts: SocialPostTemplate[];
 }
 
+export type MatchEventType =
+  | 'kick'
+  | 'impact'
+  | 'tackle'
+  | 'whistle'
+  | 'goal'
+  | 'crossbar'
+  | 'handball'
+  | 'phase_1'
+  | 'phase_2';
+
+export interface TimelineEvent {
+  frame: number;
+  type: MatchEventType;
+  label: string;
+  pos?: [number, number, number];
+  intensity?: number;
+  sound?: 'kick' | 'slide' | 'clang' | 'whistle' | 'chime' | 'gasp';
+  fx?: 'turf_divot' | 'water_spray' | 'shock_ring' | 'chalk_dust';
+}
+
+export interface AppPhaseInfo {
+  phase: 1 | 2;
+  label: string;
+  frame: number;
+  focusCenter: [number, number, number];
+  description: string;
+}
+
+export type WeatherCondition = 'clear' | 'drizzle' | 'mist';
+
 export interface VarIncident {
   id: string;
   index: number;
@@ -233,6 +272,11 @@ export interface VarIncident {
     ifCorrect: FanReactionOutcome;
     ifWrong: FanReactionOutcome;
   };
+  weather?: WeatherCondition;
+  isProcedural?: boolean;
+  blitzSeed?: number;
+  appPhases?: AppPhaseInfo[];
+  timelineEvents?: TimelineEvent[];
 }
 
 export type ActiveVarTool =
@@ -275,6 +319,25 @@ export interface EvaluatedVerdict {
   processChecklist: { label: string; passed: boolean; note: string }[];
   fanOutcome: FanReactionOutcome;
   speedBonusNote: string;
+  fanTrustScore?: number;
+  checkSec?: number;
+}
+
+export interface MatchdayEntry {
+  incidentId: string;
+  title: string;
+  category: VarCategory;
+  isProcedural?: boolean;
+  verdict: EvaluatedVerdict;
+  checkSec: number;
+  fanTrustScore: number;
+}
+
+export interface MatchdayWeekendState {
+  matchdayNumber: number;
+  targetMatches: number;
+  entries: MatchdayEntry[];
+  completedAtIso: string | null;
 }
 
 export interface CareerStats {
@@ -282,4 +345,26 @@ export interface CareerStats {
   resultsById: Record<string, EvaluatedVerdict>;
   streak: number;
   bestStreak: number;
+  blitzCompleted?: number;
+  blitzCorrect?: number;
+  matchday?: MatchdayWeekendState;
+}
+
+export type JumbotronStatus =
+  | 'VAR_CHECKING'
+  | 'OFR_REVIEW'
+  | 'GOAL_AWARDED'
+  | 'GOAL_DISALLOWED'
+  | 'PENALTY'
+  | 'NO_PENALTY'
+  | 'RED_CARD'
+  | 'YELLOW_CARD';
+
+export interface StadiumVerdictState {
+  status: JumbotronStatus;
+  headline: string;
+  isPositiveCall: boolean;
+  actionType: VarActionType;
+  cardToShow?: 'yellow' | 'red' | 'none';
+  triggeredAtMs: number;
 }

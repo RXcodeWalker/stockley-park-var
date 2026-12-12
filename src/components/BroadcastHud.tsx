@@ -1,7 +1,21 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { Crosshair, Mic, Radio, ZoomIn } from 'lucide-react';
+import {
+  Aperture,
+  ArrowRight,
+  Crosshair,
+  Expand,
+  Focus,
+  Layers,
+  Mic,
+  Minimize2,
+  Radio,
+  ShieldAlert,
+  ShieldCheck,
+  ZoomIn,
+} from 'lucide-react';
 import { BroadcastHudProps } from '../types/ui';
-import { ActiveVarTool, VarIncident } from '../types/var';
+import { ActiveVarTool, CameraId, CameraPreset, VarIncident } from '../types/var';
+import { TacticalRadar } from './TacticalRadar';
 
 const LOUPE_SIZE = 132;
 const LOUPE_MAGNIFICATION = 4;
@@ -53,7 +67,6 @@ function parseCommsTimeSec(
   durationSec: number
 ): number {
   const trimmed = tLabel.trim();
-  // Match MM:SS or MM:SS.s
   const mmSsMatch = /^(\d+):(\d{2})(?:\.(\d+))?$/.exec(trimmed);
   if (mmSsMatch) {
     const mins = parseInt(mmSsMatch[1], 10);
@@ -65,7 +78,6 @@ function parseCommsTimeSec(
       return val;
     }
   }
-  // Match HH:MM:SS:FF or MM:SS:FF
   const smpteMatch = /^(\d+):(\d{2}):(\d{2})$/.exec(trimmed);
   if (smpteMatch) {
     const a = parseInt(smpteMatch[1], 10);
@@ -76,7 +88,6 @@ function parseCommsTimeSec(
       return asSec;
     }
   }
-  // Match 1.4s or 1.4
   const secMatch = /^(\d+(?:\.\d+)?)s?$/i.exec(trimmed);
   if (secMatch) {
     const val = parseFloat(secMatch[1]);
@@ -84,7 +95,6 @@ function parseCommsTimeSec(
       return val;
     }
   }
-  // Fallback: stagger evenly across clip duration
   return (index / Math.max(1, total)) * durationSec * 0.72;
 }
 
@@ -136,6 +146,18 @@ function getToolAccent(tool: ActiveVarTool): {
   }
 }
 
+function resolveCamera(
+  incident: VarIncident,
+  camId: CameraId,
+  fallbackIndex: number
+): CameraPreset {
+  return (
+    incident.cameras.find((c) => c.id === camId) ??
+    incident.cameras[fallbackIndex] ??
+    incident.cameras[0]
+  );
+}
+
 export const BroadcastHud: React.FC<BroadcastHudProps> = ({
   incident,
   currentFrame,
@@ -143,11 +165,26 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
   speed,
   viewMode,
   activeCameraId,
+  dualCameraIds,
+  quadCameraIds,
   activeTool,
   zoomState,
   calibration,
   hoverInfo,
   viewportCanvas,
+  broadcastOverlay,
+  stadiumVerdict,
+  cinemaMode,
+  showRadar,
+  playbackRef,
+  onSelectCamera,
+  onFocusPaneCamera,
+  onSelectViewMode,
+  onSetDualSlot,
+  onSetQuadSlot,
+  onToggleRadar,
+  onToggleCinemaMode,
+  onSkipVerdictPreview,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const loupeCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -161,7 +198,6 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
   const speedTag = formatSpeedTag(speed);
   const smpte = formatSmpte(currentFrame, fps);
 
-  // Visible Ref-to-VAR radio comms up to current playback time
   const visibleComms = useMemo(() => {
     const entries = incident.commsTranscript.map((entry, idx) => ({
       ...entry,
@@ -178,7 +214,6 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
     return upToNow.slice(-3);
   }, [incident.commsTranscript, incident.durationSec, currentTimeSec]);
 
-  // Offside calibration delta calculation (+X attacks toward right goal)
   const hasBothLines =
     calibration.defenderLineX !== null && calibration.attackerLineX !== null;
   const offsideDeltaCm =
@@ -195,6 +230,10 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
     viewportCanvas !== null;
 
   const toolAccent = getToolAccent(activeTool);
+
+  const showFocusPeaking =
+    broadcastOverlay.focusPeaking ||
+    (broadcastOverlay.enabled && activeTool !== 'inspect');
 
   // 4x Live Pixel Magnifier Loupe sampling loop
   useEffect(() => {
@@ -241,7 +280,6 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
         }
       }
 
-      // Precision optical grid & glowing crosshair
       const mid = LOUPE_SIZE / 2;
       ctx.save();
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
@@ -258,7 +296,6 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
       ctx.strokeStyle = toolAccent.stroke;
       ctx.lineWidth = 1.5;
 
-      // Vertical & horizontal crosshair with center gap
       ctx.beginPath();
       ctx.moveTo(mid, 0);
       ctx.lineTo(mid, mid - 8);
@@ -270,12 +307,10 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
       ctx.lineTo(LOUPE_SIZE, mid);
       ctx.stroke();
 
-      // Center precision ring
       ctx.beginPath();
       ctx.arc(mid, mid, 6, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Center single pixel dot
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(mid - 1, mid - 1, 2, 2);
       ctx.restore();
@@ -287,9 +322,16 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [showLoupe, hoverInfo, viewportCanvas, toolAccent.stroke, currentFrame, zoomState, activeCameraId]);
+  }, [
+    showLoupe,
+    hoverInfo,
+    viewportCanvas,
+    toolAccent.stroke,
+    currentFrame,
+    zoomState,
+    activeCameraId,
+  ]);
 
-  // Clamp loupe position safely inside the viewport container
   const loupeCoords = useMemo(() => {
     if (!hoverInfo) return { left: 16, top: 16 };
     const rect =
@@ -315,69 +357,271 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
     return { left, top };
   }, [hoverInfo, viewportCanvas]);
 
-  const quadFeeds = incident.cameras.slice(0, 4);
+  const dualFeeds = useMemo(
+    () =>
+      dualCameraIds.map((id, idx) => resolveCamera(incident, id, idx)),
+    [incident, dualCameraIds]
+  );
+
+  const quadFeeds = useMemo(
+    () =>
+      quadCameraIds.map((id, idx) => resolveCamera(incident, id, idx)),
+    [incident, quadCameraIds]
+  );
+
+  const handleExpandPane = (camId: CameraId) => {
+    if (onFocusPaneCamera) {
+      onFocusPaneCamera(camId);
+    } else {
+      onSelectCamera(camId);
+    }
+    onSelectViewMode('single');
+  };
 
   return (
     <div
       ref={containerRef}
       className="absolute inset-0 pointer-events-none select-none overflow-hidden z-10"
     >
-      {/* Subtle broadcast scanline & vignette frame */}
+      {/* Subtle broadcast scanlines */}
       <div className="vor-scanlines absolute inset-0 opacity-35" />
 
-      {/* QUAD-VIEW 2x2 CROSSHAIR DIVIDERS & QUADRANT LABELS */}
-      {viewMode === 'quad' && (
+      {/* BROADCAST OPTICAL LENS AUTHENTICITY OVERLAY */}
+      {broadcastOverlay.enabled && (
+        <div className="absolute inset-0 pointer-events-none">
+          {/* Optical barrel vignette SVG */}
+          <svg
+            className="absolute inset-0 w-full h-full"
+            preserveAspectRatio="none"
+            viewBox="0 0 100 100"
+            aria-hidden="true"
+          >
+            <defs>
+              <radialGradient id="vorLensVignette" cx="50%" cy="50%" r="68%">
+                <stop offset="58%" stopColor="rgba(0,0,0,0)" />
+                <stop offset="88%" stopColor="rgba(4,8,15,0.28)" />
+                <stop offset="100%" stopColor="rgba(2,4,9,0.62)" />
+              </radialGradient>
+            </defs>
+            <rect width="100" height="100" fill="url(#vorLensVignette)" />
+            <ellipse
+              cx="50"
+              cy="50"
+              rx="48.5"
+              ry="47.5"
+              fill="none"
+              stroke="rgba(0,229,255,0.12)"
+              strokeWidth="0.25"
+            />
+          </svg>
+
+          {/* Subtle optical sensor micro-grain */}
+          <div
+            className="absolute inset-0 opacity-[0.045] mix-blend-overlay"
+            style={{
+              backgroundImage:
+                'radial-gradient(rgba(255,255,255,0.85) 0.55px, transparent 0.55px), radial-gradient(rgba(0,229,255,0.75) 0.5px, transparent 0.5px)',
+              backgroundSize: '6px 6px',
+              backgroundPosition: '0 0, 3px 3px',
+            }}
+          />
+
+          {/* 16:9 Broadcast Action-Safe Corner Crop Marks */}
+          <div className="absolute inset-[3.5%] pointer-events-none">
+            <div className="absolute top-0 left-0 w-5 h-5 border-t border-l border-white/30" />
+            <div className="absolute top-0 right-0 w-5 h-5 border-t border-r border-white/30" />
+            <div className="absolute bottom-0 left-0 w-5 h-5 border-b border-l border-white/30" />
+            <div className="absolute bottom-0 right-0 w-5 h-5 border-b border-r border-white/30" />
+          </div>
+        </div>
+      )}
+
+      {/* FOCUS-PEAKING ASSIST RETICLE */}
+      {showFocusPeaking && (
+        <div className="absolute inset-0 pointer-events-none">
+          {/* Center Optical Peaking Reticle */}
+          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-28 h-20">
+            <div className="absolute top-0 left-0 w-3 h-3 border-t-2 border-l-2 border-[#00e5ff]/75" />
+            <div className="absolute top-0 right-0 w-3 h-3 border-t-2 border-r-2 border-[#00e5ff]/75" />
+            <div className="absolute bottom-0 left-0 w-3 h-3 border-b-2 border-l-2 border-[#00e5ff]/75" />
+            <div className="absolute bottom-0 right-0 w-3 h-3 border-b-2 border-r-2 border-[#00e5ff]/75" />
+            <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-3 h-px bg-[#ffb300]/75" />
+            <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-3 w-px bg-[#ffb300]/75" />
+          </div>
+        </div>
+      )}
+
+      {/* DUAL 2-UP VERTICAL DIVIDER & INTERACTIVE PANE BADGES */}
+      {viewMode === 'dual' && (
         <div className="absolute inset-0">
-          {/* Vertical & Horizontal 1px technical dividers */}
-          <div className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-px bg-[#00e5ff]/35 shadow-[0_0_8px_rgba(0,229,255,0.3)]" />
-          <div className="absolute left-0 right-0 top-1/2 -translate-y-1/2 h-px bg-[#00e5ff]/35 shadow-[0_0_8px_rgba(0,229,255,0.3)]" />
-          {/* Center Quad Intersection Reticle */}
-          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 border border-[#00e5ff]/50 bg-[#06080d]/80 rounded-full flex items-center justify-center">
-            <div className="w-1.5 h-1.5 rounded-full bg-[#00e5ff]" />
+          <div className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-px bg-[#00e5ff]/45 shadow-[0_0_8px_rgba(0,229,255,0.35)]" />
+          <div className="absolute left-1/2 top-2.5 -translate-x-1/2 px-2 py-0.5 bg-[#06080d]/92 border border-[#00e5ff]/60 rounded-sm font-mono text-[9px] font-extrabold tracking-widest text-cyan-300 shadow-md">
+            2-UP SYNC
           </div>
 
-          {quadFeeds.map((cam, idx) => {
-            const isActiveQuad = cam.id === activeCameraId;
+          {dualFeeds.map((cam, idx) => {
+            const isActivePane = cam.id === activeCameraId;
+            const slotIdx = idx as 0 | 1;
             const posClasses =
               idx === 0
-                ? 'left-2.5 top-[calc(50%-30px)]'
-                : idx === 1
-                  ? 'right-2.5 top-[calc(50%-30px)]'
-                  : idx === 2
-                    ? 'left-2.5 top-[calc(50%+8px)]'
-                    : 'right-2.5 top-[calc(50%+8px)]';
+                ? 'left-2.5 top-[calc(50%+14px)]'
+                : 'left-[calc(50%+10px)] top-[calc(50%+14px)]';
 
             return (
               <div
-                key={cam.id}
-                className={`absolute ${posClasses} flex items-center gap-1.5 px-2 py-0.5 rounded-sm border backdrop-blur-sm ${
-                  isActiveQuad
-                    ? 'bg-cyan-950/85 border-[#00e5ff] text-cyan-200 shadow-[0_0_10px_rgba(0,229,255,0.3)]'
-                    : 'bg-[#06080d]/80 border-[#1f2b3e] text-slate-300'
+                key={`dual-hud-${idx}`}
+                className={`absolute ${posClasses} flex items-center gap-1.5 px-2 py-0.5 rounded-sm border backdrop-blur-sm max-w-[46%] ${
+                  isActivePane
+                    ? 'bg-cyan-950/88 border-[#00e5ff] text-cyan-100 shadow-[0_0_12px_rgba(0,229,255,0.32)]'
+                    : 'bg-[#06080d]/85 border-[#1f2b3e] text-slate-200'
                 }`}
               >
                 <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    isActiveQuad ? 'bg-[#00e5ff]' : 'bg-slate-500'
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    isActivePane ? 'bg-[#00e5ff]' : 'bg-slate-500'
                   }`}
                 />
-                <span className="font-mono text-[10px] font-bold tracking-wider">
+                <span className="font-mono text-[9px] font-extrabold text-cyan-300 shrink-0">
+                  D{idx + 1}
+                </span>
+                <span className="font-mono text-[10px] font-bold tracking-wider shrink-0">
                   {cam.code}
                 </span>
-                <span className="font-mono text-[9px] uppercase opacity-80 hidden sm:inline">
+                <span className="hidden sm:inline font-mono text-[9px] text-slate-300 uppercase truncate max-w-[85px]">
                   {cam.shortLabel}
                 </span>
-                <span className="font-mono text-[9px] text-cyan-300/80 border-l border-white/15 pl-1.5 ml-0.5">
-                  {isActiveQuad ? 'SELECTED' : 'CLICK FEED TO PUNCH UP'}
-                </span>
+
+                {isActivePane && (
+                  <span className="hidden md:inline px-1 py-[1px] bg-[#00e5ff] text-slate-950 font-mono text-[8px] font-extrabold rounded-[1px] shrink-0">
+                    FOCUS
+                  </span>
+                )}
+
+                {onSetDualSlot && (
+                  <select
+                    value={cam.id}
+                    aria-label={`Change Dual Pane D${idx + 1} camera`}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) =>
+                      onSetDualSlot(slotIdx, e.target.value as CameraId)
+                    }
+                    className="pointer-events-auto bg-[#0d121c] border border-[#1f2b3e] hover:border-cyan-400 rounded-[2px] px-1 py-0.5 font-mono text-[9px] text-slate-200 focus:outline-none cursor-pointer shrink-0"
+                  >
+                    {incident.cameras.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleExpandPane(cam.id);
+                  }}
+                  title={`Expand ${cam.code} to Single View`}
+                  className="pointer-events-auto px-1.5 py-0.5 bg-[#141c2b] hover:bg-cyan-500/25 border border-cyan-500/45 text-cyan-200 rounded-[2px] font-mono text-[8px] font-extrabold flex items-center gap-0.5 transition-colors shrink-0"
+                >
+                  <Expand className="w-2.5 h-2.5" />
+                  <span className="hidden sm:inline">EXPAND</span>
+                </button>
               </div>
             );
           })}
         </div>
       )}
 
-      {/* TOP-LEFT: BROADCAST SCOREBUG + VAR CHECK / ON-FIELD PILL */}
-      <div className="absolute top-2.5 left-2.5 flex flex-col items-start gap-1.5 max-w-[48%]">
+      {/* QUAD-VIEW 2x2 CROSSHAIR DIVIDERS & CUSTOMIZABLE QUADRANT LABELS */}
+      {viewMode === 'quad' && (
+        <div className="absolute inset-0">
+          <div className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-px bg-[#00e5ff]/35 shadow-[0_0_8px_rgba(0,229,255,0.3)]" />
+          <div className="absolute left-0 right-0 top-1/2 -translate-y-1/2 h-px bg-[#00e5ff]/35 shadow-[0_0_8px_rgba(0,229,255,0.3)]" />
+          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 border border-[#00e5ff]/50 bg-[#06080d]/80 rounded-full flex items-center justify-center">
+            <div className="w-1.5 h-1.5 rounded-full bg-[#00e5ff]" />
+          </div>
+
+          {quadFeeds.map((cam, idx) => {
+            const isActiveQuad = cam.id === activeCameraId;
+            const slotIdx = idx as 0 | 1 | 2 | 3;
+            const posClasses =
+              idx === 0
+                ? 'left-2.5 top-[calc(50%-34px)]'
+                : idx === 1
+                  ? 'left-[calc(50%+10px)] top-[calc(50%-34px)]'
+                  : idx === 2
+                    ? 'left-2.5 top-[calc(50%+10px)]'
+                    : 'left-[calc(50%+10px)] top-[calc(50%+10px)]';
+
+            return (
+              <div
+                key={`quad-hud-${idx}`}
+                className={`absolute ${posClasses} flex items-center gap-1.5 px-2 py-0.5 rounded-sm border backdrop-blur-sm max-w-[46%] ${
+                  isActiveQuad
+                    ? 'bg-cyan-950/88 border-[#00e5ff] text-cyan-200 shadow-[0_0_10px_rgba(0,229,255,0.3)]'
+                    : 'bg-[#06080d]/82 border-[#1f2b3e] text-slate-300'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    isActiveQuad ? 'bg-[#00e5ff]' : 'bg-slate-500'
+                  }`}
+                />
+                <span className="font-mono text-[9px] font-extrabold text-cyan-300">
+                  Q{idx + 1}
+                </span>
+                <span className="font-mono text-[10px] font-bold tracking-wider shrink-0">
+                  {cam.code}
+                </span>
+                <span
+                  className={`font-mono text-[9px] uppercase opacity-80 truncate max-w-[68px] ${
+                    idx === 1 && showRadar ? 'hidden 2xl:inline' : 'hidden md:inline'
+                  }`}
+                >
+                  {cam.shortLabel}
+                </span>
+
+                {onSetQuadSlot && (
+                  <select
+                    value={cam.id}
+                    aria-label={`Change Quad slot Q${idx + 1} camera`}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) =>
+                      onSetQuadSlot(slotIdx, e.target.value as CameraId)
+                    }
+                    className="pointer-events-auto bg-[#0d121c] border border-[#1f2b3e] hover:border-cyan-400 rounded-[2px] px-1 py-0 font-mono text-[9px] text-slate-200 focus:outline-none cursor-pointer"
+                  >
+                    {incident.cameras.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleExpandPane(cam.id);
+                  }}
+                  title={`Expand Q${idx + 1} (${cam.code}) to Single Feed`}
+                  className="pointer-events-auto px-1 py-[1px] bg-[#141c2b] hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 rounded-[2px] font-mono text-[8px] font-bold flex items-center gap-0.5 shrink-0"
+                >
+                  <Expand className="w-2.5 h-2.5" />
+                  <span className="hidden sm:inline">
+                    {isActiveQuad ? 'FOCUS' : 'EXPAND'}
+                  </span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* TOP-LEFT: BROADCAST SCOREBUG + VAR CHECK / ON-FIELD / MULTI-PHASE APP */}
+      <div className="absolute top-2.5 left-2.5 flex flex-col items-start gap-1.5 max-w-[46%]">
         <div className="flex items-stretch bg-[#06080d]/90 border border-[#1f2b3e] rounded-sm overflow-hidden shadow-lg backdrop-blur-sm">
           <div className="px-2 py-1 bg-[#141c2b] border-r border-[#1f2b3e] flex items-center">
             <span className="font-mono text-[10px] font-bold tracking-wider text-cyan-300 uppercase">
@@ -422,10 +666,41 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
             </span>
           </div>
         </div>
+
+        {incident.appPhases && incident.appPhases.length > 0 && (
+          <div className="px-2 py-0.5 bg-violet-950/85 border border-violet-400/55 rounded-sm font-mono text-[10px] font-bold tracking-wider text-violet-200 flex items-center gap-1.5 backdrop-blur-sm shadow-md">
+            <Layers className="w-3 h-3 text-violet-300" />
+            <span>
+              MULTI-PHASE APP CHECK ({incident.appPhases.length} STAGES)
+            </span>
+          </div>
+        )}
+
+        {(broadcastOverlay.enabled || showFocusPeaking) && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {broadcastOverlay.enabled && (
+              <div className="flex items-center gap-1.5 px-2 py-0.5 bg-[#06080d]/85 border border-[#1f2b3e] rounded-sm font-mono text-[9px] font-bold tracking-wider text-slate-300 backdrop-blur-sm">
+                <Aperture className="w-3 h-3 text-[#00e5ff]" />
+                <span>
+                  OPTICAL · f/2.8 · 1/1000s ·{' '}
+                  <span className="text-cyan-300 uppercase">
+                    {activeCamera.lensType}
+                  </span>
+                </span>
+              </div>
+            )}
+            {showFocusPeaking && (
+              <div className="px-2 py-0.5 bg-[#06080d]/85 border border-amber-400/60 rounded-sm font-mono text-[9px] font-bold tracking-widest text-amber-300 flex items-center gap-1 backdrop-blur-sm">
+                <Focus className="w-2.5 h-2.5 text-[#ffb300]" />
+                <span>PEAKING ASSIST: ACTIVE</span>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* TOP-RIGHT: CAMERA TALLY, ZOOM, SMPTE TIMECODE, SPEED TAG */}
-      <div className="absolute top-2.5 right-2.5 flex flex-col items-end gap-1.5 max-w-[48%]">
+      <div className="absolute top-2.5 right-2.5 flex flex-col items-end gap-1.5 max-w-[46%]">
         <div className="flex items-center gap-2 px-2.5 py-1 bg-[#06080d]/90 border border-[#1f2b3e] rounded-sm shadow-lg backdrop-blur-sm">
           <span className="flex items-center gap-1">
             <span
@@ -444,6 +719,17 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-1.5">
+          {cinemaMode && (
+            <button
+              type="button"
+              onClick={onToggleCinemaMode}
+              className="pointer-events-auto px-2 py-0.5 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/60 text-emerald-200 rounded-sm font-mono text-[10px] font-bold flex items-center gap-1 backdrop-blur-sm transition-colors"
+            >
+              <Minimize2 className="w-3 h-3" />
+              <span>EXIT CINEMA [F]</span>
+            </button>
+          )}
+
           <div
             className={`flex items-center gap-1 px-2 py-0.5 rounded-sm border font-mono text-[10px] font-bold backdrop-blur-sm ${
               zoomState.zoom > 1.05
@@ -467,9 +753,22 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
         </div>
       </div>
 
+      {/* LIVE 2D TACTICAL RADAR (TOP-RIGHT BELOW TALLY) */}
+      {showRadar && (
+        <div className="absolute top-[76px] right-2.5 pointer-events-auto z-20">
+          <TacticalRadar
+            incident={incident}
+            activeCameraId={activeCameraId}
+            playbackRef={playbackRef}
+            currentFrame={currentFrame}
+            onClose={onToggleRadar}
+          />
+        </div>
+      )}
+
       {/* BOTTOM-LEFT: LIVE REF-TO-VAR RADIO COMMS TICKER */}
-      {visibleComms.length > 0 && (
-        <div className="absolute bottom-2.5 left-2.5 w-[330px] max-w-[46%] bg-[#06080d]/88 border border-[#1f2b3e] rounded-sm p-2 backdrop-blur-sm shadow-lg">
+      {!stadiumVerdict && visibleComms.length > 0 && (
+        <div className="absolute bottom-2.5 left-2.5 w-[330px] max-w-[44%] bg-[#06080d]/88 border border-[#1f2b3e] rounded-sm p-2 backdrop-blur-sm shadow-lg">
           <div className="flex items-center justify-between border-b border-[#1f2b3e] pb-1 mb-1.5">
             <div className="flex items-center gap-1.5">
               <Radio className="w-3 h-3 text-[#00e5ff]" />
@@ -541,8 +840,11 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
                     : 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
                 }`}
               >
-                DELTA: {offsideDeltaCm > 0 ? `+${offsideDeltaCm.toFixed(1)}` : offsideDeltaCm.toFixed(1)} cm (
-                {isOffsideDelta ? 'OFFSIDE' : 'ONSIDE'})
+                DELTA:{' '}
+                {offsideDeltaCm > 0
+                  ? `+${offsideDeltaCm.toFixed(1)}`
+                  : offsideDeltaCm.toFixed(1)}{' '}
+                cm ({isOffsideDelta ? 'OFFSIDE' : 'ONSIDE'})
               </span>
             </>
           )}
@@ -552,6 +854,71 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
                 ? 'PLACE BLUE DEF LINE'
                 : 'PLACE RED ATT LINE'}
             </span>
+          )}
+        </div>
+      )}
+
+      {/* LIVE STADIUM VERDICT LOWER-THIRD BAR */}
+      {stadiumVerdict && (
+        <div
+          className={`absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-[min(640px,92%)] bg-[#06080d]/95 border-2 rounded-sm shadow-[0_12px_40px_rgba(0,0,0,0.9)] backdrop-blur-md px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 ${
+            stadiumVerdict.status === 'OFR_REVIEW'
+              ? 'border-[#ffb300]'
+              : stadiumVerdict.isPositiveCall
+                ? 'border-emerald-400'
+                : 'border-[#ff2e4c]'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div
+              className={`w-9 h-9 rounded-sm border flex items-center justify-center shrink-0 ${
+                stadiumVerdict.status === 'OFR_REVIEW'
+                  ? 'bg-amber-500/20 border-amber-400 text-[#ffb300]'
+                  : stadiumVerdict.isPositiveCall
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                    : 'bg-rose-500/20 border-rose-400 text-[#ff2e4c]'
+              }`}
+            >
+              {stadiumVerdict.isPositiveCall ? (
+                <ShieldCheck className="w-5 h-5" />
+              ) : (
+                <ShieldAlert className="w-5 h-5" />
+              )}
+            </div>
+
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className={`px-1.5 py-[1px] rounded-[2px] font-mono text-[9px] font-extrabold tracking-widest uppercase ${
+                    stadiumVerdict.status === 'OFR_REVIEW'
+                      ? 'bg-[#ffb300] text-slate-950'
+                      : stadiumVerdict.isPositiveCall
+                        ? 'bg-emerald-400 text-slate-950'
+                        : 'bg-[#ff2e4c] text-white'
+                  }`}
+                >
+                  {stadiumVerdict.status.replace(/_/g, ' ')}
+                </span>
+                <span className="font-mono text-[9px] font-bold text-slate-400 uppercase">
+                  STADIUM BIG SCREEN ·{' '}
+                  {stadiumVerdict.actionType.replace(/_/g, ' ')}
+                </span>
+              </div>
+              <div className="font-display text-lg font-extrabold tracking-wider uppercase text-white truncate mt-0.5">
+                {stadiumVerdict.headline}
+              </div>
+            </div>
+          </div>
+
+          {onSkipVerdictPreview && (
+            <button
+              type="button"
+              onClick={onSkipVerdictPreview}
+              className="pointer-events-auto h-8 px-3 bg-gradient-to-r from-cyan-500 to-[#00e5ff] hover:from-cyan-400 hover:to-cyan-300 border border-cyan-200 text-slate-950 rounded-sm font-display text-sm font-extrabold tracking-wider uppercase flex items-center gap-1 shrink-0 shadow-[0_0_16px_rgba(0,229,255,0.3)] transition-all"
+            >
+              <span>OPEN KMI REPORT</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
           )}
         </div>
       )}
@@ -566,7 +933,6 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
             borderColor: toolAccent.stroke,
           }}
         >
-          {/* Loupe Top Header */}
           <div className="flex items-center justify-between px-1.5 py-0.5 bg-[#0d121c] border-b border-[#1f2b3e]">
             <div className="flex items-center gap-1">
               <Crosshair
@@ -582,7 +948,6 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
             </span>
           </div>
 
-          {/* 132x132px Magnifier Canvas */}
           <canvas
             ref={loupeCanvasRef}
             width={LOUPE_SIZE}
@@ -590,7 +955,6 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
             className="block w-[132px] h-[132px]"
           />
 
-          {/* Snap Readout Footer */}
           <div
             className={`px-1.5 py-0.5 border-t font-mono text-[9px] font-bold tracking-wider truncate max-w-[136px] ${toolAccent.badgeClass}`}
           >

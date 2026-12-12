@@ -1,18 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Keyboard, ShieldAlert, X } from 'lucide-react';
+import { BookOpen, Keyboard, ShieldAlert, Sparkles, X } from 'lucide-react';
 import { soundEngine } from './audio/soundEngine';
 import { BroadcastHud } from './components/BroadcastHud';
 import { CalibrationToolsPanel } from './components/CalibrationToolsPanel';
 import { CameraDeck } from './components/CameraDeck';
 import { CaseSelectorModal } from './components/CaseSelectorModal';
 import { DecisionConsole } from './components/DecisionConsole';
+import { FirstRunTour } from './components/FirstRunTour';
 import { HeaderBar } from './components/HeaderBar';
+import { MatchdaySummaryModal } from './components/MatchdaySummaryModal';
 import { PlaybackConsole } from './components/PlaybackConsole';
 import { VerdictReportModal } from './components/VerdictReportModal';
 import { INCIDENTS, getIncidentById } from './data/incidents';
-import { evaluateVarDecision } from './engine/verdictEvaluator';
+import { generateProceduralIncident } from './engine/incidentGenerator';
+import { deriveTimelineEvents } from './engine/timelineEvents';
+import { createEmptyMatchday, evaluateVarDecision } from './engine/verdictEvaluator';
 import { VarViewportCanvas } from './three/VarViewportCanvas';
 import {
+  BlitzCategoryFilter,
+  BroadcastOverlaySettings,
   HoverCalibrationReadout,
   PlaybackRefState,
   ViewMode,
@@ -25,30 +31,69 @@ import {
   CareerStats,
   EvaluatedVerdict,
   InspectionTelemetry,
+  JumbotronStatus,
   RulingOption,
+  StadiumVerdictState,
   VarIncident,
 } from './types/var';
 
 const CAREER_STORAGE_KEY = 'stockley_park_var_career_v1';
+const TOUR_STORAGE_KEY = 'stockley_park_var_tour_done_v1';
 
 const INITIAL_CAREER: CareerStats = {
   completedIds: [],
   resultsById: {},
   streak: 0,
   bestStreak: 0,
+  blitzCompleted: 0,
+  blitzCorrect: 0,
+  matchday: createEmptyMatchday(1),
 };
 
 function loadCareerStats(): CareerStats {
   try {
     const raw = localStorage.getItem(CAREER_STORAGE_KEY);
     if (!raw) return INITIAL_CAREER;
-    const parsed = JSON.parse(raw) as CareerStats;
+    const parsed = JSON.parse(raw) as Partial<CareerStats>;
     if (!parsed || !Array.isArray(parsed.completedIds) || !parsed.resultsById) {
       return INITIAL_CAREER;
     }
-    return parsed;
+    const md = parsed.matchday;
+    return {
+      completedIds: parsed.completedIds,
+      resultsById: parsed.resultsById,
+      streak: typeof parsed.streak === 'number' ? parsed.streak : 0,
+      bestStreak: typeof parsed.bestStreak === 'number' ? parsed.bestStreak : 0,
+      blitzCompleted: typeof parsed.blitzCompleted === 'number' ? parsed.blitzCompleted : 0,
+      blitzCorrect: typeof parsed.blitzCorrect === 'number' ? parsed.blitzCorrect : 0,
+      matchday:
+        md && Array.isArray(md.entries)
+          ? {
+              matchdayNumber: typeof md.matchdayNumber === 'number' ? md.matchdayNumber : 1,
+              targetMatches: typeof md.targetMatches === 'number' ? md.targetMatches : 5,
+              entries: md.entries,
+              completedAtIso: md.completedAtIso ?? null,
+            }
+          : createEmptyMatchday(1),
+    };
   } catch {
     return INITIAL_CAREER;
+  }
+}
+
+function shouldShowFirstRunTour(): boolean {
+  try {
+    return localStorage.getItem(TOUR_STORAGE_KEY) !== '1';
+  } catch {
+    return false;
+  }
+}
+
+function markTourDone(): void {
+  try {
+    localStorage.setItem(TOUR_STORAGE_KEY, '1');
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -78,7 +123,18 @@ function createInitialTelemetry(initialCam: CameraId): InspectionTelemetry {
   };
 }
 
-function getQuadCameraIds(incident: VarIncident): [CameraId, CameraId, CameraId, CameraId] {
+function getDefaultDualCameraIds(incident: VarIncident): [CameraId, CameraId] {
+  const cams = incident.cameras;
+  const recommendedCam = cams.find((c) => c.recommended && c.id !== cams[0]?.id);
+  return [
+    cams[0]?.id ?? 'cam1_wide',
+    recommendedCam?.id ?? cams[3]?.id ?? cams[1]?.id ?? 'cam4_low_reverse',
+  ];
+}
+
+function getDefaultQuadCameraIds(
+  incident: VarIncident
+): [CameraId, CameraId, CameraId, CameraId] {
   const cams = incident.cameras;
   return [
     cams[0]?.id ?? 'cam1_wide',
@@ -88,19 +144,99 @@ function getQuadCameraIds(incident: VarIncident): [CameraId, CameraId, CameraId,
   ];
 }
 
+function buildStadiumVerdictState(
+  incident: VarIncident,
+  ruling: RulingOption,
+  evaluated: EvaluatedVerdict
+): StadiumVerdictState {
+  const upper = ruling.label.toUpperCase();
+  let status: JumbotronStatus = 'OFR_REVIEW';
+  let cardToShow: StadiumVerdictState['cardToShow'] = 'none';
+
+  if (upper.includes('RED CARD')) {
+    status = 'RED_CARD';
+    cardToShow = 'red';
+  } else if (upper.includes('YELLOW CARD') || upper.includes('SIMULATION')) {
+    status = 'YELLOW_CARD';
+    cardToShow = 'yellow';
+  } else if (upper.includes('GOAL DISALLOWED') || upper.includes('NO GOAL')) {
+    status = 'GOAL_DISALLOWED';
+  } else if (upper.includes('GOAL AWARDED') || upper.includes('GOAL STANDS')) {
+    status = 'GOAL_AWARDED';
+  } else if (
+    upper.includes('NO PENALTY') ||
+    upper.includes('PLAY ON') ||
+    upper.includes('FREE KICK')
+  ) {
+    status = 'NO_PENALTY';
+  } else if (upper.includes('PENALTY')) {
+    status = 'PENALTY';
+  } else if (ruling.actionType === 'RECOMMEND_OFR') {
+    status = 'OFR_REVIEW';
+  } else {
+    status =
+      incident.category === 'offside' || incident.category === 'goal_line'
+        ? 'GOAL_AWARDED'
+        : 'NO_PENALTY';
+  }
+
+  return {
+    status,
+    headline: ruling.label.replace(/^(FACTUAL OVERTURN|RECOMMEND OFR|CONFIRM ON-FIELD)\s*[:—-]\s*/i, ''),
+    isPositiveCall: evaluated.isDecisionCorrect,
+    actionType: ruling.actionType,
+    cardToShow,
+    triggeredAtMs: performance.now(),
+  };
+}
+
 export const App: React.FC = () => {
   const [currentIncidentId, setCurrentIncidentId] = useState<string>(INCIDENTS[0].id);
-  const incident = useMemo(() => getIncidentById(currentIncidentId), [currentIncidentId]);
+  const [activeProceduralIncident, setActiveProceduralIncident] =
+    useState<VarIncident | null>(null);
+  const [lastBlitzFilter, setLastBlitzFilter] = useState<BlitzCategoryFilter>('mixed');
+
+  const incident = useMemo(() => {
+    if (
+      activeProceduralIncident &&
+      activeProceduralIncident.id === currentIncidentId
+    ) {
+      return activeProceduralIncident;
+    }
+    return getIncidentById(currentIncidentId);
+  }, [activeProceduralIncident, currentIncidentId]);
+
+  const timelineEvents = useMemo(() => deriveTimelineEvents(incident), [incident]);
 
   const [career, setCareer] = useState<CareerStats>(() => loadCareerStats());
   const [verdict, setVerdict] = useState<EvaluatedVerdict | null>(null);
+  const [verdictModalOpen, setVerdictModalOpen] = useState<boolean>(false);
+  const [stadiumVerdict, setStadiumVerdict] = useState<StadiumVerdictState | null>(null);
+  const verdictRevealTimerRef = useRef<number | null>(null);
+
   const [showCaseSelector, setShowCaseSelector] = useState(false);
   const [showProtocolGuide, setShowProtocolGuide] = useState(false);
+  const [showMatchdaySummary, setShowMatchdaySummary] = useState(false);
+  const [showTour, setShowTour] = useState<boolean>(() => shouldShowFirstRunTour());
+  const [tourStep, setTourStep] = useState<number>(0);
+
   const [muted, setMuted] = useState(false);
+  const [cinemaMode, setCinemaMode] = useState(false);
+  const [showRadar, setShowRadar] = useState(true);
+  const [broadcastOverlay, setBroadcastOverlay] = useState<BroadcastOverlaySettings>({
+    enabled: false,
+    focusPeaking: false,
+  });
 
   // Viewport & camera state
   const [viewMode, setViewMode] = useState<ViewMode>('single');
   const [activeCameraId, setActiveCameraId] = useState<CameraId>('cam1_wide');
+  const [dualCameraIds, setDualCameraIds] = useState<[CameraId, CameraId]>(() =>
+    getDefaultDualCameraIds(incident)
+  );
+  const [quadCameraIds, setQuadCameraIds] = useState<
+    [CameraId, CameraId, CameraId, CameraId]
+  >(() => getDefaultQuadCameraIds(incident));
   const [zoomState, setZoomState] = useState<ViewportZoomState>({
     zoom: 1.0,
     panX: 0,
@@ -131,7 +267,16 @@ export const App: React.FC = () => {
   );
   const [elapsedSec, setElapsedSec] = useState<number>(0);
 
-  const quadCameraIds = useMemo(() => getQuadCameraIds(incident), [incident]);
+  const clearVerdictRevealTimer = useCallback(() => {
+    if (verdictRevealTimerRef.current !== null) {
+      window.clearTimeout(verdictRevealTimerRef.current);
+      verdictRevealTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => clearVerdictRevealTimer();
+  }, [clearVerdictRevealTimer]);
 
   // Persist career stats
   useEffect(() => {
@@ -154,41 +299,82 @@ export const App: React.FC = () => {
   }, []);
 
   // Load/reset incident state when switching incidents
-  const resetForIncident = useCallback((targetIncident: VarIncident) => {
-    const firstCam = targetIncident.cameras[0]?.id ?? 'cam1_wide';
-    playbackRef.current = {
-      frame: 0,
-      timeSec: 0,
-      isPlaying: true,
-      speed: 1.0,
-    };
-    setCurrentFrame(0);
-    setIsPlaying(true);
-    setSpeed(1.0);
-    setViewMode('single');
-    setActiveCameraId(firstCam);
-    setZoomState({ zoom: 1.0, panX: 0, panY: 0 });
-    setHoverInfo(null);
-    setActiveTool('inspect');
-    setCalibration(createInitialCalibration(targetIncident));
-    setSelectedRulingId(null);
-    setTelemetry(createInitialTelemetry(firstCam));
-    setElapsedSec(0);
-    setVerdict(null);
-  }, []);
+  const resetForIncident = useCallback(
+    (targetIncident: VarIncident) => {
+      clearVerdictRevealTimer();
+      const firstCam = targetIncident.cameras[0]?.id ?? 'cam1_wide';
+      playbackRef.current = {
+        frame: 0,
+        timeSec: 0,
+        isPlaying: true,
+        speed: 1.0,
+      };
+      setCurrentFrame(0);
+      setIsPlaying(true);
+      setSpeed(1.0);
+      setViewMode('single');
+      setActiveCameraId(firstCam);
+      setDualCameraIds(getDefaultDualCameraIds(targetIncident));
+      setQuadCameraIds(getDefaultQuadCameraIds(targetIncident));
+      setZoomState({ zoom: 1.0, panX: 0, panY: 0 });
+      setHoverInfo(null);
+      setActiveTool('inspect');
+      setCalibration(createInitialCalibration(targetIncident));
+      setSelectedRulingId(null);
+      setTelemetry(createInitialTelemetry(firstCam));
+      setElapsedSec(0);
+      setVerdict(null);
+      setVerdictModalOpen(false);
+      setStadiumVerdict(null);
+    },
+    [clearVerdictRevealTimer]
+  );
 
   const handleSelectIncident = useCallback(
     (incidentId: string) => {
       const next = getIncidentById(incidentId);
+      setActiveProceduralIncident(null);
       setCurrentIncidentId(next.id);
       resetForIncident(next);
       setShowCaseSelector(false);
+      setShowMatchdaySummary(false);
       soundEngine.playCameraCut();
     },
     [resetForIncident]
   );
 
-  // Master 60fps playback clock
+  const handleStartBlitz = useCallback(
+    (category: BlitzCategoryFilter = 'mixed') => {
+      const next = generateProceduralIncident(category);
+      setLastBlitzFilter(category);
+      setActiveProceduralIncident(next);
+      setCurrentIncidentId(next.id);
+      resetForIncident(next);
+      setShowCaseSelector(false);
+      setShowMatchdaySummary(false);
+      soundEngine.playCameraCut();
+    },
+    [resetForIncident]
+  );
+
+  const handleNextBlitz = useCallback(() => {
+    handleStartBlitz(lastBlitzFilter);
+  }, [handleStartBlitz, lastBlitzFilter]);
+
+  const anyModalOpen =
+    verdictModalOpen ||
+    showCaseSelector ||
+    showProtocolGuide ||
+    showMatchdaySummary ||
+    showTour;
+
+  // Dynamic stadium anticipation tension during active check
+  useEffect(() => {
+    const active = !verdict && !stadiumVerdict && !anyModalOpen;
+    soundEngine.setCheckTension(active, elapsedSec);
+  }, [verdict, stadiumVerdict, anyModalOpen, elapsedSec]);
+
+  // Master 60fps playback clock + synced match audio events
   useEffect(() => {
     let rafId = 0;
     let prevTs = performance.now();
@@ -200,18 +386,34 @@ export const App: React.FC = () => {
       prevTs = now;
 
       const pb = playbackRef.current;
-      if (pb.isPlaying && !verdict && !showCaseSelector && !showProtocolGuide) {
+      if (pb.isPlaying && !verdict && !stadiumVerdict && !anyModalOpen) {
         let nextTime = pb.timeSec + dt * pb.speed;
-        if (nextTime >= incident.durationSec) {
+        const wrapped = nextTime >= incident.durationSec;
+        if (wrapped) {
           nextTime = 0;
         }
         pb.timeSec = nextTime;
         const fps = incident.fps || 50;
         const totalFrames = Math.round(incident.durationSec * fps);
-        const nextFrame = Math.min(totalFrames - 1, Math.max(0, Math.floor(nextTime * fps)));
+        const nextFrame = Math.min(
+          totalFrames - 1,
+          Math.max(0, Math.floor(nextTime * fps))
+        );
+
         if (nextFrame !== pb.frame) {
+          const prevFrame = pb.frame;
           pb.frame = nextFrame;
           setCurrentFrame(nextFrame);
+
+          // Trigger frame-synced match audio cues cleanly on forward frame crossings
+          if (!wrapped && nextFrame > prevFrame && nextFrame - prevFrame <= 12) {
+            for (let i = 0; i < timelineEvents.length; i++) {
+              const ev = timelineEvents[i];
+              if (ev.frame > prevFrame && ev.frame <= nextFrame && ev.sound) {
+                soundEngine.playTimelineEventSound(ev.sound, ev.intensity ?? 1.0);
+              }
+            }
+          }
         }
 
         // Accumulate deliberate speed-mode inspection telemetry
@@ -239,16 +441,24 @@ export const App: React.FC = () => {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [incident, verdict, showCaseSelector, showProtocolGuide]);
+  }, [incident, timelineEvents, verdict, stadiumVerdict, anyModalOpen]);
 
   // Matchday Check Timer (1Hz)
   useEffect(() => {
-    if (verdict || showCaseSelector || showProtocolGuide) return;
+    if (verdict || stadiumVerdict || anyModalOpen) return;
     const timer = window.setInterval(() => {
       setElapsedSec((prev) => prev + 1);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [verdict, showCaseSelector, showProtocolGuide]);
+  }, [verdict, stadiumVerdict, anyModalOpen]);
+
+  const markCamerasVisited = useCallback((camIds: CameraId[]) => {
+    setTelemetry((prev) => {
+      const missing = camIds.filter((id) => !prev.camerasVisited.includes(id));
+      if (missing.length === 0) return prev;
+      return { ...prev, camerasVisited: [...prev.camerasVisited, ...missing] };
+    });
+  }, []);
 
   // Playback handlers
   const handleTogglePlay = useCallback(() => {
@@ -330,26 +540,77 @@ export const App: React.FC = () => {
     soundEngine.playLineCalibrate(false);
   }, [calibration.kickFrame, seekToFrame]);
 
-  // Camera & Zoom handlers
-  const handleSelectCamera = useCallback((camId: CameraId) => {
-    setActiveCameraId(camId);
-    setViewMode('single');
-    setZoomState({ zoom: 1.0, panX: 0, panY: 0 });
-    soundEngine.playCameraCut();
-    setTelemetry((prev) =>
-      prev.camerasVisited.includes(camId)
-        ? prev
-        : { ...prev, camerasVisited: [...prev.camerasVisited, camId] }
-    );
-  }, []);
+  // Camera, Dual/Quad Slots, & Zoom handlers
+  const handleSelectCamera = useCallback(
+    (camId: CameraId) => {
+      setActiveCameraId(camId);
+      setViewMode('single');
+      setZoomState({ zoom: 1.0, panX: 0, panY: 0 });
+      soundEngine.playCameraCut();
+      markCamerasVisited([camId]);
+    },
+    [markCamerasVisited]
+  );
 
-  const handleToggleViewMode = useCallback((mode: ViewMode) => {
-    setViewMode(mode);
-    if (mode === 'quad') {
-      setActiveTool('inspect');
-    }
-    soundEngine.playCameraCut();
-  }, []);
+  const handleFocusPaneCamera = useCallback(
+    (camId: CameraId) => {
+      setActiveCameraId(camId);
+      soundEngine.playCameraCut();
+      markCamerasVisited([camId]);
+    },
+    [markCamerasVisited]
+  );
+
+  const handleToggleViewMode = useCallback(
+    (mode: ViewMode) => {
+      setViewMode(mode);
+      if (mode !== 'single') {
+        setActiveTool('inspect');
+      }
+      if (mode === 'dual') {
+        markCamerasVisited(dualCameraIds);
+      } else if (mode === 'quad') {
+        markCamerasVisited(quadCameraIds);
+      }
+      soundEngine.playCameraCut();
+    },
+    [dualCameraIds, quadCameraIds, markCamerasVisited]
+  );
+
+  const handleSetDualSlot = useCallback(
+    (slotIndex: 0 | 1, camId: CameraId) => {
+      setDualCameraIds((prev) => {
+        const next: [CameraId, CameraId] = [...prev] as [CameraId, CameraId];
+        next[slotIndex] = camId;
+        return next;
+      });
+      if (viewMode === 'dual') {
+        markCamerasVisited([camId]);
+      }
+      soundEngine.playCameraCut();
+    },
+    [viewMode, markCamerasVisited]
+  );
+
+  const handleSetQuadSlot = useCallback(
+    (slotIndex: 0 | 1 | 2 | 3, camId: CameraId) => {
+      setQuadCameraIds((prev) => {
+        const next: [CameraId, CameraId, CameraId, CameraId] = [...prev] as [
+          CameraId,
+          CameraId,
+          CameraId,
+          CameraId,
+        ];
+        next[slotIndex] = camId;
+        return next;
+      });
+      if (viewMode === 'quad') {
+        markCamerasVisited([camId]);
+      }
+      soundEngine.playCameraCut();
+    },
+    [viewMode, markCamerasVisited]
+  );
 
   const handleZoomChange = useCallback((next: ViewportZoomState) => {
     setZoomState(next);
@@ -364,7 +625,10 @@ export const App: React.FC = () => {
 
   const handleStepZoom = useCallback((delta: number) => {
     setZoomState((prev) => {
-      const zoom = Math.max(1.0, Math.min(6.0, Math.round((prev.zoom + delta) * 10) / 10));
+      const zoom = Math.max(
+        1.0,
+        Math.min(6.0, Math.round((prev.zoom + delta) * 10) / 10)
+      );
       if (zoom > 1.1) {
         setTelemetry((t) => (t.usedZoom ? t : { ...t, usedZoom: true }));
       }
@@ -381,7 +645,7 @@ export const App: React.FC = () => {
   // Calibration tool handlers
   const handleSelectTool = useCallback(
     (tool: ActiveVarTool) => {
-      if (tool !== 'inspect' && viewMode === 'quad') {
+      if (tool !== 'inspect' && viewMode !== 'single') {
         setViewMode('single');
       }
       setActiveTool(tool);
@@ -420,7 +684,6 @@ export const App: React.FC = () => {
         }));
         setTelemetry((prev) => ({ ...prev, usedLineOrOffsideTool: true }));
         soundEngine.playLineCalibrate(false);
-        // Smooth workflow: advance automatically to Red Attacker line if unset
         setCalibration((latest) => {
           if (latest.attackerLineX === null) {
             setActiveTool('offside_attacker');
@@ -513,9 +776,10 @@ export const App: React.FC = () => {
     soundEngine.playJogTick(0.7);
   }, [incident]);
 
-  // Decision Submission
+  // Decision Submission -> Live 3D Stadium Verdict Preview (2.2s) -> Report Modal
   const handleSubmitDecision = useCallback(
     (ruling: RulingOption) => {
+      clearVerdictRevealTimer();
       if (playbackRef.current.isPlaying) {
         playbackRef.current.isPlaying = false;
         setIsPlaying(false);
@@ -526,15 +790,72 @@ export const App: React.FC = () => {
         elapsedDecisionSec: elapsedSec,
       };
       const evaluated = evaluateVarDecision(incident, ruling, finalTelemetry, calibration);
+      const nextStadiumState = buildStadiumVerdictState(incident, ruling, evaluated);
+
       setVerdict(evaluated);
+      setStadiumVerdict(nextStadiumState);
+      setVerdictModalOpen(false);
+
+      soundEngine.playPaChime();
       soundEngine.playVerdictReveal(evaluated.isDecisionCorrect);
 
+      verdictRevealTimerRef.current = window.setTimeout(() => {
+        setVerdictModalOpen(true);
+        verdictRevealTimerRef.current = null;
+      }, 2200);
+
       setCareer((prev) => {
+        const nextStreak = evaluated.isDecisionCorrect ? prev.streak + 1 : 0;
+        const baseMatchday = prev.matchday ?? createEmptyMatchday(1);
+        const alreadyInMd =
+          !incident.isProcedural &&
+          baseMatchday.entries.some((e) => e.incidentId === incident.id);
+        let nextMatchday = baseMatchday;
+
+        if (
+          !alreadyInMd &&
+          baseMatchday.entries.length < baseMatchday.targetMatches
+        ) {
+          const nextEntries = [
+            ...baseMatchday.entries,
+            {
+              incidentId: incident.id,
+              title: incident.title,
+              category: incident.category,
+              isProcedural: incident.isProcedural,
+              verdict: evaluated,
+              checkSec: evaluated.checkSec ?? elapsedSec,
+              fanTrustScore: evaluated.fanTrustScore ?? 65,
+            },
+          ];
+          nextMatchday = {
+            ...baseMatchday,
+            entries: nextEntries,
+            completedAtIso:
+              nextEntries.length >= baseMatchday.targetMatches
+                ? new Date().toISOString()
+                : null,
+          };
+        }
+
+        if (incident.isProcedural) {
+          return {
+            ...prev,
+            streak: nextStreak,
+            bestStreak: Math.max(prev.bestStreak, nextStreak),
+            blitzCompleted: (prev.blitzCompleted ?? 0) + 1,
+            blitzCorrect:
+              (prev.blitzCorrect ?? 0) + (evaluated.isDecisionCorrect ? 1 : 0),
+            matchday: nextMatchday,
+          };
+        }
+
         const completed = prev.completedIds.includes(incident.id)
           ? prev.completedIds
           : [...prev.completedIds, incident.id];
-        const nextStreak = evaluated.isDecisionCorrect ? prev.streak + 1 : 0;
+
         return {
+          ...prev,
           completedIds: completed,
           resultsById: {
             ...prev.resultsById,
@@ -542,24 +863,64 @@ export const App: React.FC = () => {
           },
           streak: nextStreak,
           bestStreak: Math.max(prev.bestStreak, nextStreak),
+          matchday: nextMatchday,
         };
       });
     },
-    [incident, telemetry, elapsedSec, calibration]
+    [incident, telemetry, elapsedSec, calibration, clearVerdictRevealTimer]
   );
 
+  const handleSkipVerdictPreview = useCallback(() => {
+    clearVerdictRevealTimer();
+    setVerdictModalOpen(true);
+  }, [clearVerdictRevealTimer]);
+
+  const handleReplayStadiumReaction = useCallback(() => {
+    if (!verdict) return;
+    clearVerdictRevealTimer();
+    setVerdictModalOpen(false);
+    setStadiumVerdict((prev) =>
+      prev
+        ? { ...prev, triggeredAtMs: performance.now() }
+        : buildStadiumVerdictState(incident, verdict.selectedRuling, verdict)
+    );
+    soundEngine.playPaChime();
+    soundEngine.playVerdictReveal(verdict.isDecisionCorrect);
+    verdictRevealTimerRef.current = window.setTimeout(() => {
+      setVerdictModalOpen(true);
+      verdictRevealTimerRef.current = null;
+    }, 2400);
+  }, [verdict, incident, clearVerdictRevealTimer]);
+
   const handleNextIncident = useCallback(() => {
+    if (incident.isProcedural) {
+      handleStartBlitz(lastBlitzFilter);
+      return;
+    }
     const idx = INCIDENTS.findIndex((i) => i.id === incident.id);
     const next = INCIDENTS[(idx + 1) % INCIDENTS.length];
+    setActiveProceduralIncident(null);
     setCurrentIncidentId(next.id);
     resetForIncident(next);
     soundEngine.playCameraCut();
-  }, [incident.id, resetForIncident]);
+  }, [incident.id, incident.isProcedural, handleStartBlitz, lastBlitzFilter, resetForIncident]);
 
   const handleReplayIncident = useCallback(() => {
     resetForIncident(incident);
     soundEngine.playWhistle();
   }, [incident, resetForIncident]);
+
+  const handleStartNewMatchday = useCallback(() => {
+    setCareer((prev) => {
+      const nextNum = (prev.matchday?.matchdayNumber ?? 1) + 1;
+      return {
+        ...prev,
+        matchday: createEmptyMatchday(nextNum),
+      };
+    });
+    setShowMatchdaySummary(false);
+    handleSelectIncident(INCIDENTS[0].id);
+  }, [handleSelectIncident]);
 
   const handleToggleMute = useCallback(() => {
     const next = !muted;
@@ -567,25 +928,58 @@ export const App: React.FC = () => {
     soundEngine.setMuted(next);
   }, [muted]);
 
+  const handleToggleRadar = useCallback(() => {
+    setShowRadar((prev) => !prev);
+    soundEngine.playRadioBeep();
+  }, []);
+
+  const handleToggleBroadcastOverlay = useCallback(() => {
+    setBroadcastOverlay((prev) => ({ ...prev, enabled: !prev.enabled }));
+    soundEngine.playRadioBeep();
+  }, []);
+
+  const handleToggleFocusPeaking = useCallback(() => {
+    setBroadcastOverlay((prev) => ({ ...prev, focusPeaking: !prev.focusPeaking }));
+    soundEngine.playRadioBeep();
+  }, []);
+
+  const handleToggleCinemaMode = useCallback(() => {
+    setCinemaMode((prev) => !prev);
+    soundEngine.playCameraCut();
+  }, []);
+
   // Global Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
       ) {
         return;
       }
 
       if (e.key === 'Escape') {
-        if (showProtocolGuide) setShowProtocolGuide(false);
-        else if (showCaseSelector) setShowCaseSelector(false);
-        else if (activeTool !== 'inspect') setActiveTool('inspect');
+        if (showTour) {
+          markTourDone();
+          setShowTour(false);
+        } else if (showProtocolGuide) {
+          setShowProtocolGuide(false);
+        } else if (showMatchdaySummary) {
+          setShowMatchdaySummary(false);
+        } else if (showCaseSelector) {
+          setShowCaseSelector(false);
+        } else if (cinemaMode) {
+          setCinemaMode(false);
+        } else if (activeTool !== 'inspect') {
+          setActiveTool('inspect');
+        }
         return;
       }
 
-      if (verdict || showCaseSelector || showProtocolGuide) return;
+      if (verdict || stadiumVerdict || anyModalOpen) return;
 
+      const lower = e.key.toLowerCase();
       if (e.code === 'Space') {
         e.preventDefault();
         handleTogglePlay();
@@ -595,10 +989,19 @@ export const App: React.FC = () => {
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         handleStepFrame(e.shiftKey ? 5 : 1);
-      } else if (e.key.toLowerCase() === 'q') {
+      } else if (lower === 'd') {
         e.preventDefault();
-        handleToggleViewMode(viewMode === 'single' ? 'quad' : 'single');
-      } else if (e.key.toLowerCase() === 'k') {
+        handleToggleViewMode(viewMode === 'dual' ? 'single' : 'dual');
+      } else if (lower === 'q') {
+        e.preventDefault();
+        handleToggleViewMode(viewMode === 'quad' ? 'single' : 'quad');
+      } else if (lower === 'm') {
+        e.preventDefault();
+        handleToggleRadar();
+      } else if (lower === 'f') {
+        e.preventDefault();
+        handleToggleCinemaMode();
+      } else if (lower === 'k') {
         e.preventDefault();
         handleMarkKickFrame();
       } else if (e.key === '1') {
@@ -622,8 +1025,13 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     verdict,
-    showCaseSelector,
+    stadiumVerdict,
+    anyModalOpen,
+    showTour,
     showProtocolGuide,
+    showMatchdaySummary,
+    showCaseSelector,
+    cinemaMode,
     activeTool,
     viewMode,
     incident.toolsEnabled.offsideLines,
@@ -631,6 +1039,8 @@ export const App: React.FC = () => {
     handleTogglePlay,
     handleStepFrame,
     handleToggleViewMode,
+    handleToggleRadar,
+    handleToggleCinemaMode,
     handleMarkKickFrame,
     handleSelectTool,
     handleStepZoom,
@@ -639,21 +1049,38 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#06080d] text-slate-100">
-      {/* Top VOR Header Bar */}
-      <HeaderBar
-        incident={incident}
-        career={career}
-        elapsedSec={elapsedSec}
-        muted={muted}
-        onToggleMute={handleToggleMute}
-        onOpenCaseSelector={() => setShowCaseSelector(true)}
-        onOpenProtocolGuide={() => setShowProtocolGuide(true)}
-      />
+      {/* Top VOR Header Bar (hidden in Cinema Mode for maximum monitor area) */}
+      {!cinemaMode && (
+        <HeaderBar
+          incident={incident}
+          totalCuratedCount={INCIDENTS.length}
+          career={career}
+          elapsedSec={elapsedSec}
+          muted={muted}
+          cinemaMode={cinemaMode}
+          onToggleMute={handleToggleMute}
+          onToggleCinemaMode={handleToggleCinemaMode}
+          onOpenCaseSelector={() => setShowCaseSelector(true)}
+          onOpenProtocolGuide={() => setShowProtocolGuide(true)}
+          onStartBlitz={handleStartBlitz}
+          onOpenMatchdaySummary={() => setShowMatchdaySummary(true)}
+        />
+      )}
 
       {/* Main VOR Workstation Grid */}
-      <main className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1fr_360px] xl:grid-cols-[1fr_395px] gap-2 p-2 vor-grid-bg">
+      <main
+        className={`flex-1 min-h-0 grid gap-2 p-2 vor-grid-bg ${
+          cinemaMode
+            ? 'grid-cols-1 overflow-hidden'
+            : 'grid-cols-1 lg:grid-cols-[1fr_360px] xl:grid-cols-[1fr_395px] overflow-y-auto lg:overflow-hidden'
+        }`}
+      >
         {/* Left Column: 3D Broadcast Monitor + Camera Deck + EVS Playback */}
-        <div className="flex flex-col min-h-0 gap-2">
+        <div
+          className={`flex flex-col gap-2 ${
+            cinemaMode ? 'min-h-0' : 'min-h-[540px] lg:min-h-0'
+          }`}
+        >
           <div className="relative flex-1 min-h-[280px] rounded-sm border border-[#1f2b3e] overflow-hidden bg-[#050811] shadow-[0_0_40px_rgba(0,0,0,0.75)]">
             <VarViewportCanvas
               incident={incident}
@@ -661,8 +1088,10 @@ export const App: React.FC = () => {
               currentFrame={currentFrame}
               viewMode={viewMode}
               activeCameraId={activeCameraId}
+              dualCameraIds={dualCameraIds}
               quadCameraIds={quadCameraIds}
               onSelectCamera={handleSelectCamera}
+              onFocusPaneCamera={handleFocusPaneCamera}
               onSelectViewMode={handleToggleViewMode}
               activeTool={activeTool}
               calibration={calibration}
@@ -671,6 +1100,9 @@ export const App: React.FC = () => {
               onCalibratePoint={handleCalibratePoint}
               onHoverPoint={setHoverInfo}
               onCanvasReady={setViewportCanvas}
+              broadcastOverlay={broadcastOverlay}
+              stadiumVerdict={stadiumVerdict}
+              timelineEvents={timelineEvents}
             />
 
             <BroadcastHud
@@ -680,11 +1112,30 @@ export const App: React.FC = () => {
               speed={speed}
               viewMode={viewMode}
               activeCameraId={activeCameraId}
+              dualCameraIds={dualCameraIds}
+              quadCameraIds={quadCameraIds}
               activeTool={activeTool}
               zoomState={zoomState}
               calibration={calibration}
               hoverInfo={hoverInfo}
               viewportCanvas={viewportCanvas}
+              broadcastOverlay={broadcastOverlay}
+              stadiumVerdict={stadiumVerdict}
+              cinemaMode={cinemaMode}
+              showRadar={showRadar}
+              playbackRef={playbackRef}
+              onSelectCamera={handleSelectCamera}
+              onFocusPaneCamera={handleFocusPaneCamera}
+              onSelectViewMode={handleToggleViewMode}
+              onSetDualSlot={handleSetDualSlot}
+              onSetQuadSlot={handleSetQuadSlot}
+              onToggleBroadcastOverlay={handleToggleBroadcastOverlay}
+              onToggleFocusPeaking={handleToggleFocusPeaking}
+              onToggleRadar={handleToggleRadar}
+              onToggleCinemaMode={handleToggleCinemaMode}
+              onSkipVerdictPreview={
+                verdict ? handleSkipVerdictPreview : undefined
+              }
             />
           </div>
 
@@ -692,11 +1143,21 @@ export const App: React.FC = () => {
             incident={incident}
             activeCameraId={activeCameraId}
             viewMode={viewMode}
+            dualCameraIds={dualCameraIds}
             quadCameraIds={quadCameraIds}
             camerasVisited={telemetry.camerasVisited}
             zoomState={zoomState}
+            showRadar={showRadar}
+            broadcastOverlay={broadcastOverlay}
+            cinemaMode={cinemaMode}
             onSelectCamera={handleSelectCamera}
             onToggleViewMode={handleToggleViewMode}
+            onSetDualSlot={handleSetDualSlot}
+            onSetQuadSlot={handleSetQuadSlot}
+            onToggleRadar={handleToggleRadar}
+            onToggleBroadcastOverlay={handleToggleBroadcastOverlay}
+            onToggleFocusPeaking={handleToggleFocusPeaking}
+            onToggleCinemaMode={handleToggleCinemaMode}
             onResetZoom={handleResetZoom}
             onStepZoom={handleStepZoom}
           />
@@ -707,6 +1168,7 @@ export const App: React.FC = () => {
             isPlaying={isPlaying}
             speed={speed}
             kickFrame={calibration.kickFrame}
+            timelineEvents={timelineEvents}
             onTogglePlay={handleTogglePlay}
             onSeekFrame={handleSeekFrame}
             onStepFrame={handleStepFrame}
@@ -717,43 +1179,54 @@ export const App: React.FC = () => {
         </div>
 
         {/* Right Column: Calibration Tools + Official Decision Terminal */}
-        <aside className="flex flex-col min-h-0 gap-2 overflow-y-auto pr-0.5">
-          <CalibrationToolsPanel
-            incident={incident}
-            currentFrame={currentFrame}
-            activeTool={activeTool}
-            calibration={calibration}
-            onSelectTool={handleSelectTool}
-            onMarkKickFrame={handleMarkKickFrame}
-            onNudgeOffsideLine={handleNudgeOffsideLine}
-            onToggleSaot={handleToggleSaot}
-            onToggleLineLaser={handleToggleLineLaser}
-            onClearCalibration={handleClearCalibration}
-          />
-
-          <div className="flex-1 min-h-[280px]">
-            <DecisionConsole
+        {!cinemaMode && (
+          <aside className="flex flex-col min-h-0 gap-2 overflow-y-auto pr-0.5">
+            <CalibrationToolsPanel
               incident={incident}
-              selectedRulingId={selectedRulingId}
-              telemetry={telemetry}
-              onSelectRuling={setSelectedRulingId}
-              onSubmitDecision={handleSubmitDecision}
+              currentFrame={currentFrame}
+              activeTool={activeTool}
+              calibration={calibration}
+              onSelectTool={handleSelectTool}
+              onMarkKickFrame={handleMarkKickFrame}
+              onNudgeOffsideLine={handleNudgeOffsideLine}
+              onToggleSaot={handleToggleSaot}
+              onToggleLineLaser={handleToggleLineLaser}
+              onClearCalibration={handleClearCalibration}
             />
-          </div>
-        </aside>
+
+            <div className="flex-1 min-h-[280px]">
+              <DecisionConsole
+                incident={incident}
+                selectedRulingId={selectedRulingId}
+                telemetry={telemetry}
+                onSelectRuling={setSelectedRulingId}
+                onSubmitDecision={handleSubmitDecision}
+              />
+            </div>
+          </aside>
+        )}
       </main>
 
       {/* Post-Decision Verdict & Fan Reaction Modal */}
-      {verdict && (
+      {verdict && verdictModalOpen && (
         <VerdictReportModal
           incident={incident}
           verdict={verdict}
           calibration={calibration}
+          career={career}
           onNextIncident={handleNextIncident}
+          onNextBlitz={incident.isProcedural ? handleNextBlitz : undefined}
           onReplayIncident={handleReplayIncident}
+          onReplayStadiumReaction={handleReplayStadiumReaction}
           onOpenCaseSelector={() => {
             setVerdict(null);
+            setVerdictModalOpen(false);
+            setStadiumVerdict(null);
             setShowCaseSelector(true);
+          }}
+          onOpenMatchdaySummary={() => {
+            setVerdictModalOpen(false);
+            setShowMatchdaySummary(true);
           }}
         />
       )}
@@ -765,9 +1238,40 @@ export const App: React.FC = () => {
           currentIncidentId={incident.id}
           career={career}
           onSelectIncident={handleSelectIncident}
+          onStartBlitz={handleStartBlitz}
+          onOpenMatchdaySummary={() => {
+            setShowCaseSelector(false);
+            setShowMatchdaySummary(true);
+          }}
           onClose={() => setShowCaseSelector(false)}
         />
       )}
+
+      {/* 5-Match Matchday Weekend Summary Modal */}
+      {showMatchdaySummary && (
+        <MatchdaySummaryModal
+          career={career}
+          onStartNewMatchday={handleStartNewMatchday}
+          onStartBlitz={handleStartBlitz}
+          onClose={() => setShowMatchdaySummary(false)}
+        />
+      )}
+
+      {/* 3-Step First-Run Guided Tour */}
+      <FirstRunTour
+        isOpen={showTour}
+        step={tourStep}
+        onNext={() => setTourStep((s) => Math.min(2, s + 1))}
+        onPrev={() => setTourStep((s) => Math.max(0, s - 1))}
+        onSkip={() => {
+          markTourDone();
+          setShowTour(false);
+        }}
+        onFinish={() => {
+          markTourDone();
+          setShowTour(false);
+        }}
+      />
 
       {/* IFAB VAR Protocol & Operator Guide Modal */}
       {showProtocolGuide && (
@@ -793,7 +1297,7 @@ export const App: React.FC = () => {
               <div className="p-3 bg-[#06080d] border border-[#1f2b3e] rounded-sm space-y-1.5">
                 <div className="flex items-center gap-1.5 font-mono text-[11px] font-bold text-[#ffb300] uppercase">
                   <ShieldAlert className="w-3.5 h-3.5" />
-                  <span>1. Factual Overturn vs. Recommend OFR</span>
+                  <span>1. Factual Overturn vs. Recommend OFR & APP Checks</span>
                 </div>
                 <p>
                   <strong className="text-cyan-300">FACTUAL OVERTURN:</strong> Used for objective
@@ -805,6 +1309,11 @@ export const App: React.FC = () => {
                   <strong className="text-amber-300">RECOMMEND OFR (On-Field Review):</strong> Used
                   for subjective calls — <em>Penalties, Handball silhouette/intent, Red Card force,
                   and Offside line-of-vision interference</em>.
+                </p>
+                <p>
+                  <strong className="text-violet-300">MULTI-PHASE APP CHECKS:</strong> On 2-stage
+                  clips, scrub back to the origin of the Attacking Possession Phase (Phase 1) before
+                  clearing the goal or offside line (Phase 2).
                 </p>
               </div>
 
@@ -818,12 +1327,13 @@ export const App: React.FC = () => {
                     serious foul play — slow-motion exaggerates glancing contact.
                   </li>
                   <li>
-                    <strong>Use 0.1x / Frame-Step</strong> to pinpoint the exact first touch of a
-                    pass (<strong>Kick Point [K]</strong>) or whether studs hit calf before ball.
+                    <strong>Use 0.1x / Frame-Step & Timeline Pins</strong> to pinpoint the exact
+                    first touch of a pass (<strong>Kick Point [K]</strong>) or whether studs hit calf before ball.
                   </li>
                   <li>
                     <strong>Inspect multiple angles:</strong> Broadcast wide cameras suffer from
-                    parallax and body occlusion — always check Reverse, Line Rail, or Spidercam.
+                    parallax and body occlusion — use <strong>Dual 2-Up [D]</strong>,{' '}
+                    <strong>Quad 4-Up [Q]</strong>, and <strong>2D Radar [M]</strong>.
                   </li>
                 </ul>
               </div>
@@ -836,15 +1346,32 @@ export const App: React.FC = () => {
                 <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
                   <div><span className="text-cyan-300">[Space]</span> Play / Pause</div>
                   <div><span className="text-cyan-300">[← / →]</span> Step ±1 Frame (Shift ±5)</div>
-                  <div><span className="text-cyan-300">[Q]</span> Single / Quad 4-Up View</div>
+                  <div><span className="text-cyan-300">[D]</span> Dual 2-Up Sync Compare</div>
+                  <div><span className="text-cyan-300">[Q]</span> Quad 4-Up Matrix View</div>
+                  <div><span className="text-cyan-300">[M]</span> Toggle 2D Tactical Radar</div>
+                  <div><span className="text-cyan-300">[F]</span> Cinema Focus Monitor Mode</div>
                   <div><span className="text-cyan-300">[K]</span> Mark Pass Kick Frame</div>
                   <div><span className="text-cyan-300">[1 / 2 / 3 / 4]</span> Inspect / Blue / Red / Pin</div>
                   <div><span className="text-cyan-300">[Wheel / +/-]</span> Optical Telephoto Zoom</div>
+                  <div><span className="text-cyan-300">[0 / Esc]</span> Reset Zoom / Clear Tool</div>
                 </div>
               </div>
             </div>
 
-            <div className="px-4 py-2.5 bg-[#141c2b] border-t border-[#1f2b3e] flex justify-end">
+            <div className="px-4 py-2.5 bg-[#141c2b] border-t border-[#1f2b3e] flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowProtocolGuide(false);
+                  setTourStep(0);
+                  setShowTour(true);
+                }}
+                className="px-3 py-1.5 bg-[#06080d] hover:bg-[#1b263b] border border-[#1f2b3e] hover:border-cyan-500/50 text-cyan-300 font-mono text-xs font-bold rounded-sm flex items-center gap-1.5 transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>REPLAY 3-STEP TOUR</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setShowProtocolGuide(false)}
