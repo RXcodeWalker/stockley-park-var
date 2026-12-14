@@ -1711,11 +1711,11 @@ export const App: React.FC = () => {
         className={`flex-1 min-h-0 grid gap-2 p-2 vor-grid-bg ${
           cinemaMode
             ? 'grid-cols-1 overflow-hidden'
-            : 'grid-cols-1 auto-rows-max lg:auto-rows-[1fr] lg:grid-cols-[1fr_360px] xl:grid-cols-[1fr_395px] overflow-y-auto lg:overflow-hidden'
+            : 'grid-cols-1 auto-rows-max lg:auto-rows-[1fr] lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_395px] overflow-y-auto lg:overflow-hidden'
         }`}
       >
         {/* Left Column: 3D Broadcast Monitor + Camera Deck + EVS Playback */}
-        <div className="flex flex-col gap-2 lg:min-h-0">
+        <div className="min-w-0 flex flex-col gap-2 lg:min-h-0">
           <div
             className={`relative rounded-sm border border-[#1f2b3e] overflow-hidden bg-[#050811] shadow-[0_0_40px_rgba(0,0,0,0.75)] ${
               cinemaMode
@@ -1844,7 +1844,7 @@ export const App: React.FC = () => {
 
         {/* Right Column: Calibration Tools + Official Decision Terminal */}
         {!cinemaMode && (
-          <aside className="flex flex-col lg:min-h-0 gap-2 lg:overflow-y-auto pr-0.5">
+          <aside className="min-w-0 flex flex-col lg:min-h-0 gap-2 lg:overflow-y-auto pr-0.5">
             <CalibrationToolsPanel
               incident={incident}
               currentFrame={currentFrame}
