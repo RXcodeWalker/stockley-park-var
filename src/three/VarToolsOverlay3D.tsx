@@ -1,13 +1,15 @@
-import React, { useRef } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { ActiveVarTool, CalibrationState, PITCH, VarIncident } from '../types/var';
+import { ActiveVarTool, CalibrationState, GltTruth, PITCH, VarIncident } from '../types/var';
+import { createGltBadgeTexture } from './textures';
 
 export interface VarToolsOverlay3DProps {
   incident: VarIncident;
   calibration: CalibrationState;
   activeTool: ActiveVarTool;
   hoverWorldPos: [number, number, number] | null;
+  gltReplayActive?: boolean;
 }
 
 const OffsideLineAssembly: React.FC<{
@@ -81,11 +83,233 @@ const OffsideLineAssembly: React.FC<{
   );
 };
 
+const GltHawkeyeOverlay: React.FC<{
+  glt: GltTruth;
+}> = ({ glt }) => {
+  const pulseRef = useRef<THREE.Mesh>(null);
+  const badgeTexture = useMemo(
+    () => createGltBadgeTexture(glt.headline, glt.isGoal),
+    [glt.headline, glt.isGoal]
+  );
+
+  useFrame(({ clock }) => {
+    if (pulseRef.current) {
+      const s = 1 + Math.sin(clock.getElapsedTime() * 4.2) * 0.08;
+      pulseRef.current.scale.set(s, s, 1);
+    }
+  });
+
+  const r = PITCH.BALL_RADIUS; // 0.11m
+  const [bx, by, bz] = glt.ballCenterPos;
+  const gx = glt.goalLineX;
+  const accent = glt.isGoal ? '#10b981' : '#ff2e4c';
+  const dropY = Math.max(0.03, by);
+
+  const dxFromGoalLine = Math.abs(bx - gx);
+  const intersectsGoalPlane = dxFromGoalLine < r;
+  const sliceRadius = intersectsGoalPlane
+    ? Math.sqrt(Math.max(0.0001, r * r - dxFromGoalLine * dxFromGoalLine))
+    : 0;
+
+  // Inner trailing edge or leading edge vs goal line
+  const overhangStart = bx - r;
+  const overhangEnd = bx + r;
+  const spanMin = Math.min(overhangStart, gx);
+  const spanMax = Math.max(overhangEnd, gx);
+  const spanLen = Math.max(0.02, spanMax - spanMin);
+  const spanMid = (spanMin + spanMax) * 0.5;
+
+  return (
+    <group name="glt_hawkeye_replay_3d">
+      {/* Glowing Goal-Line Calibration Plane at x = gltTruth.goalLineX */}
+      <mesh position={[gx, 0.018, 0]}>
+        <boxGeometry args={[0.02, 0.012, PITCH.GOAL_HALF_WIDTH * 2 + 2.4]} />
+        <meshStandardMaterial
+          color="#00e5ff"
+          emissive="#00e5ff"
+          emissiveIntensity={2.35}
+          toneMapped={false}
+        />
+      </mesh>
+      <mesh position={[gx, PITCH.GOAL_HEIGHT * 0.5, 0]} rotation={[0, Math.PI * 0.5, 0]}>
+        <planeGeometry args={[PITCH.GOAL_HALF_WIDTH * 2 + 0.8, PITCH.GOAL_HEIGHT]} />
+        <meshBasicMaterial
+          color={accent}
+          transparent
+          opacity={0.14}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+        />
+      </mesh>
+      <mesh position={[gx, PITCH.GOAL_HEIGHT + 0.015, 0]}>
+        <boxGeometry args={[0.018, 0.01, PITCH.GOAL_HALF_WIDTH * 2 + 0.8]} />
+        <meshStandardMaterial
+          color={accent}
+          emissive={accent}
+          emissiveIntensity={2.0}
+          toneMapped={false}
+        />
+      </mesh>
+
+      {/* Millimeter Cross-Section Torus Ring Projected onto Goal-Line Plane (x = gx) */}
+      <mesh position={[gx, by, bz]} rotation={[0, Math.PI * 0.5, 0]}>
+        <torusGeometry args={[r + 0.004, 0.0042, 12, 48]} />
+        <meshStandardMaterial
+          color="#00e5ff"
+          emissive="#00e5ff"
+          emissiveIntensity={2.2}
+          toneMapped={false}
+        />
+      </mesh>
+
+      {/* Exact Goal-Plane Intersection Slice Torus When Ball Overlaps Line */}
+      {intersectsGoalPlane && sliceRadius > 0.006 && (
+        <mesh position={[gx, by, bz]} rotation={[0, Math.PI * 0.5, 0]}>
+          <torusGeometry args={[sliceRadius, 0.0055, 12, 48]} />
+          <meshStandardMaterial
+            color="#f59e0b"
+            emissive="#f59e0b"
+            emissiveIntensity={2.45}
+            toneMapped={false}
+          />
+        </mesh>
+      )}
+
+      {/* Translucent Glowing Hawk-Eye Calibration Sphere at gltTruth.ballCenterPos */}
+      <group position={[bx, by, bz]}>
+        <mesh>
+          <sphereGeometry args={[r, 32, 24]} />
+          <meshStandardMaterial
+            color={accent}
+            emissive={accent}
+            emissiveIntensity={1.55}
+            transparent
+            opacity={0.44}
+            roughness={0.18}
+            depthWrite={false}
+            toneMapped={false}
+          />
+        </mesh>
+        {/* Geodesic Hawk-Eye Wireframe Cage */}
+        <mesh>
+          <icosahedronGeometry args={[r * 1.006, 2]} />
+          <meshBasicMaterial
+            color="#ffffff"
+            wireframe
+            transparent
+            opacity={0.42}
+            depthWrite={false}
+          />
+        </mesh>
+        {/* Equator & Meridian Calibration Torus Rings Around Sphere */}
+        <mesh>
+          <torusGeometry args={[r + 0.003, 0.0035, 10, 48]} />
+          <meshStandardMaterial
+            color={accent}
+            emissive={accent}
+            emissiveIntensity={2.2}
+            toneMapped={false}
+          />
+        </mesh>
+        <mesh rotation={[Math.PI * 0.5, 0, 0]}>
+          <torusGeometry args={[r + 0.003, 0.003, 10, 48]} />
+          <meshStandardMaterial
+            color="#00e5ff"
+            emissive="#00e5ff"
+            emissiveIntensity={2.0}
+            toneMapped={false}
+          />
+        </mesh>
+      </group>
+
+      {/* Turf Plumb Line + Overhang Measurement Bar + Target Ring */}
+      <group position={[0, 0, bz]}>
+        {/* Vertical Plumb Drop Pillar */}
+        <mesh position={[bx, dropY * 0.5 + 0.015, 0]}>
+          <cylinderGeometry args={[0.008, 0.008, dropY, 10]} />
+          <meshStandardMaterial
+            color={accent}
+            emissive={accent}
+            emissiveIntensity={2.1}
+            toneMapped={false}
+          />
+        </mesh>
+        {/* Turf Millimeter Clearance Span Strip */}
+        <mesh position={[spanMid, 0.019, 0]}>
+          <boxGeometry args={[spanLen, 0.008, 0.036]} />
+          <meshStandardMaterial
+            color={accent}
+            emissive={accent}
+            emissiveIntensity={2.0}
+            toneMapped={false}
+          />
+        </mesh>
+        {/* Ball Turf Shadow Projection Ring */}
+        <mesh
+          ref={pulseRef}
+          position={[bx, 0.02, 0]}
+          rotation={[-Math.PI * 0.5, 0, 0]}
+        >
+          <ringGeometry args={[r - 0.006, r + 0.02, 36]} />
+          <meshStandardMaterial
+            color={accent}
+            emissive={accent}
+            emissiveIntensity={2.15}
+            side={THREE.DoubleSide}
+            depthWrite={false}
+            toneMapped={false}
+          />
+        </mesh>
+        {/* Trailing & Leading Ball Tangent Ticks */}
+        <mesh position={[bx - r, 0.022, 0]}>
+          <boxGeometry args={[0.007, 0.01, 0.34]} />
+          <meshStandardMaterial
+            color="#f59e0b"
+            emissive="#f59e0b"
+            emissiveIntensity={2.2}
+            toneMapped={false}
+          />
+        </mesh>
+        <mesh position={[bx + r, 0.022, 0]}>
+          <boxGeometry args={[0.007, 0.01, 0.34]} />
+          <meshStandardMaterial
+            color="#f59e0b"
+            emissive="#f59e0b"
+            emissiveIntensity={2.2}
+            toneMapped={false}
+          />
+        </mesh>
+      </group>
+
+      {/* Telemetry Leader Line + Floating Hawk-Eye GLT Readout Billboard */}
+      <mesh position={[bx, by + r + 0.14, bz]}>
+        <cylinderGeometry args={[0.005, 0.005, 0.26, 8]} />
+        <meshStandardMaterial
+          color="#00e5ff"
+          emissive="#00e5ff"
+          emissiveIntensity={1.9}
+          toneMapped={false}
+        />
+      </mesh>
+      <sprite position={[bx, by + 0.58, bz]} scale={[1.55, 0.48, 1]} renderOrder={20}>
+        <spriteMaterial
+          map={badgeTexture}
+          transparent
+          depthTest={false}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </sprite>
+    </group>
+  );
+};
+
 export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
   incident,
   calibration,
   activeTool,
   hoverWorldPos,
+  gltReplayActive = false,
 }) => {
   const pulseGroupRef = useRef<THREE.Group>(null);
   const hoverRingRef = useRef<THREE.Mesh>(null);
@@ -114,6 +338,10 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
   const isManualOffside = hasBothManualLines ? attX > defX : false;
 
   const saotTruth = calibration.saotEnabled ? incident.groundTruth.offsideTruth : undefined;
+  const gltTruth =
+    gltReplayActive || calibration.gltReplayActive
+      ? incident.groundTruth.gltTruth
+      : undefined;
 
   const hoverColor =
     activeTool === 'offside_defender'
@@ -381,6 +609,9 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
           )}
         </group>
       )}
+
+      {/* Goal-Line Technology (GLT) 3D Hawk-Eye Sphere Replay */}
+      {gltTruth && <GltHawkeyeOverlay glt={gltTruth} />}
 
       {/* Pinned Contact Markers */}
       <group ref={pulseGroupRef}>

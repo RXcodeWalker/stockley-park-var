@@ -56,7 +56,7 @@ function getRelativeLuminance(hex: string): number {
  * - canvas Y [0..H] -> world Z [-34.0..+34.0]
  */
 export function createPitchDiffuseTexture(): THREE.CanvasTexture {
-  const key = 'pitch_diffuse_2048x1024_v1';
+  const key = 'pitch_diffuse_2048x1024_v2';
   const cached = textureCache.get(key);
   if (cached) return cached;
 
@@ -70,7 +70,7 @@ export function createPitchDiffuseTexture(): THREE.CanvasTexture {
     return fallback;
   }
 
-  // 1. Procedural mowed stripe base + turf blade micro-noise via ImageData
+  // 1. Procedural mowed stripe base + sharp anisotropic grass blade micro-contrast + wear decals
   const img = ctx.createImageData(W, H);
   const data = img.data;
   const stripeCountX = 20; // 5.25m stripes -> exact split on halfway line
@@ -79,55 +79,112 @@ export function createPitchDiffuseTexture(): THREE.CanvasTexture {
   for (let py = 0; py < H; py++) {
     const zNorm = py / H;
     const worldZ = (zNorm - 0.5) * PITCH.WIDTH;
+    const absZ = Math.abs(worldZ);
     const zBand = Math.floor(zNorm * stripeCountZ) % 2;
 
     for (let px = 0; px < W; px++) {
       const xNorm = px / W;
       const worldX = (xNorm - 0.5) * PITCH.LENGTH;
+      const absX = Math.abs(worldX);
       const xBand = Math.floor(xNorm * stripeCountX) % 2;
 
       // Rich Premier League turf greens (two-tone directional mow)
-      let r = xBand === 0 ? 31 : 39;
-      let g = xBand === 0 ? 108 : 126;
-      let b = xBand === 0 ? 46 : 54;
+      let r = xBand === 0 ? 29 : 39;
+      let g = xBand === 0 ? 104 : 128;
+      let b = xBand === 0 ? 43 : 53;
 
       // Subtle cross-cut weave
       if (zBand === 1) {
         r += 2;
-        g += 4;
+        g += 5;
         b += 2;
       }
 
-      // Fine grass blade noise
-      const n1 = hash2d(px * 0.73, py * 0.73);
-      const n2 = hash2d(Math.floor(px * 0.25), Math.floor(py * 0.25));
-      const grain = (n1 - 0.5) * 14 + (n2 - 0.5) * 8;
-      r += grain * 0.45;
-      g += grain;
-      b += grain * 0.4;
+      // Sharper anisotropic grass blade streaks & micro-tuft contrast
+      const nFine = hash2d(px * 0.91, py * 0.91);
+      const nBlade = hash2d(px * 1.37, Math.floor(py * 0.45));
+      const nTuft = hash2d(Math.floor(px * 0.22), Math.floor(py * 0.22));
+      const nBroad = hash2d(Math.floor(px * 0.06), Math.floor(py * 0.06));
+      const grain = (nFine - 0.5) * 18 + (nBlade - 0.5) * 14 + (nTuft - 0.5) * 9 + (nBroad - 0.5) * 6;
+      r += grain * 0.42;
+      g += grain * 1.05;
+      b += grain * 0.36;
 
-      // Subtle wear near goalmouths (x = ±49.8, z = 0) & penalty spots (x = ±41.5, z = 0)
-      const absX = Math.abs(worldX);
-      const absZ = Math.abs(worldZ);
-      const goalMouthDist = Math.hypot((absX - 50.6) * 0.75, absZ * 0.55);
+      // Goalmouth keeper stance & six-yard mud / worn turf patches (x = ±50.5..52.2)
+      const goalMouthDist = Math.hypot((absX - 50.8) * 0.72, absZ * 0.48);
+      const keeperArcDist = Math.hypot((absX - 51.6) * 0.9, absZ * 0.36);
       const penSpotDist = Math.hypot(absX - PITCH.RIGHT_PENALTY_SPOT_X, absZ);
       const centerDist = Math.hypot(worldX, worldZ);
 
+      // Technical area & assistant-referee patrol track wear along touchlines
+      const isNorthTechZone =
+        worldZ < -32.6 &&
+        Math.abs(absX - 11.5) < 6.0 &&
+        Math.abs(worldZ + 33.45) < 0.75;
+      const isLinesmanTrack =
+        ((worldX > 0 && worldZ > 32.85) || (worldX < 0 && worldZ < -32.85)) &&
+        absX < 51.8;
+
       let wear = 0;
-      if (goalMouthDist < 2.6) {
-        wear = Math.max(wear, (1 - goalMouthDist / 2.6) * (0.42 + n2 * 0.25));
+      let mudFactor = 0;
+
+      if (goalMouthDist < 3.1) {
+        const falloff = 1 - goalMouthDist / 3.1;
+        const mottle = 0.55 + nTuft * 0.32 + nBroad * 0.25;
+        wear = Math.max(wear, falloff * mottle * 0.72);
+        if (keeperArcDist < 1.9) {
+          mudFactor = Math.max(mudFactor, (1 - keeperArcDist / 1.9) * (0.45 + nTuft * 0.35));
+        }
       }
-      if (penSpotDist < 1.1) {
-        wear = Math.max(wear, (1 - penSpotDist / 1.1) * 0.24);
+      if (penSpotDist < 1.35) {
+        const pf = 1 - penSpotDist / 1.35;
+        wear = Math.max(wear, pf * (0.34 + nTuft * 0.2));
+        if (penSpotDist < 0.48) {
+          mudFactor = Math.max(mudFactor, (1 - penSpotDist / 0.48) * 0.38);
+        }
       }
-      if (centerDist < 1.3) {
-        wear = Math.max(wear, (1 - centerDist / 1.3) * 0.14);
+      if (centerDist < 1.55) {
+        wear = Math.max(wear, (1 - centerDist / 1.55) * (0.2 + nTuft * 0.14));
+      }
+      if (isNorthTechZone) {
+        const edgeFade = 1 - Math.abs(worldZ + 33.45) / 0.75;
+        wear = Math.max(wear, edgeFade * (0.26 + nTuft * 0.18));
+      }
+      if (isLinesmanTrack) {
+        const trackDist = Math.abs(absZ - 33.55);
+        if (trackDist < 0.55) {
+          wear = Math.max(wear, (1 - trackDist / 0.55) * (0.18 + nTuft * 0.14));
+        }
+      }
+
+      // Organic box cleat scuff marks inside penalty boxes
+      if (absX > 36.2 && absX < 52.2 && absZ < 17.5) {
+        const cellX = Math.floor(worldX * 2.3);
+        const cellZ = Math.floor(worldZ * 2.3);
+        const cellRand = hash2d(cellX + 17.3, cellZ + 41.9);
+        if (cellRand > 0.87) {
+          const localU = (worldX * 2.3 - cellX) - 0.5;
+          const localV = (worldZ * 2.3 - cellZ) - 0.5;
+          const scuffDist = Math.hypot(localU * 1.4, localV * 0.7);
+          if (scuffDist < 0.28) {
+            const scuffW = (1 - scuffDist / 0.28) * 0.34;
+            wear = Math.max(wear, scuffW);
+            mudFactor = Math.max(mudFactor, scuffW * 0.45);
+          }
+        }
       }
 
       if (wear > 0) {
-        r = r * (1 - wear) + 92 * wear;
-        g = g * (1 - wear) + 84 * wear;
+        // Worn dry straw-olive grass tint
+        r = r * (1 - wear) + 94 * wear;
+        g = g * (1 - wear) + 88 * wear;
         b = b * (1 - wear) + 52 * wear;
+      }
+      if (mudFactor > 0) {
+        // Rich dark loam/mud & cleat tear
+        r = r * (1 - mudFactor) + 66 * mudFactor;
+        g = g * (1 - mudFactor) + 51 * mudFactor;
+        b = b * (1 - mudFactor) + 33 * mudFactor;
       }
 
       const idx = (py * W + px) * 4;
@@ -237,7 +294,7 @@ export function createPitchDiffuseTexture(): THREE.CanvasTexture {
  * Dewy grass roughness map matching the mowed stripes and goalmouth wear.
  */
 export function createPitchRoughnessTexture(): THREE.CanvasTexture {
-  const key = 'pitch_roughness_1024x512_v1';
+  const key = 'pitch_roughness_1024x512_v2';
   const cached = textureCache.get(key);
   if (cached) return cached;
 
@@ -257,24 +314,47 @@ export function createPitchRoughnessTexture(): THREE.CanvasTexture {
 
   for (let py = 0; py < H; py++) {
     const worldZ = (py / H - 0.5) * PITCH.WIDTH;
+    const absZ = Math.abs(worldZ);
     for (let px = 0; px < W; px++) {
       const xNorm = px / W;
       const worldX = (xNorm - 0.5) * PITCH.LENGTH;
+      const absX = Math.abs(worldX);
       const xBand = Math.floor(xNorm * stripeCountX) % 2;
 
       // Directional mowed grass sheen difference
-      let rough = xBand === 0 ? 152 : 176; // ~0.59 vs ~0.69
+      let rough = xBand === 0 ? 142 : 174; // sharper specular contrast between mow bands
       const n = hash2d(px * 0.91, py * 0.91);
-      rough += (n - 0.5) * 26;
+      const tuft = hash2d(Math.floor(px * 0.28), Math.floor(py * 0.28));
+      rough += (n - 0.5) * 32 + (tuft - 0.5) * 14;
 
-      // Worn patches are duller / rougher
-      const goalMouthDist = Math.hypot((Math.abs(worldX) - 50.6) * 0.75, Math.abs(worldZ) * 0.55);
-      if (goalMouthDist < 2.6) {
-        const w = 1 - goalMouthDist / 2.6;
-        rough = rough * (1 - w * 0.65) + 225 * (w * 0.65);
+      // Worn patches & goalmouth scuffs are duller / rougher
+      const goalMouthDist = Math.hypot((absX - 50.8) * 0.72, absZ * 0.48);
+      const penSpotDist = Math.hypot(absX - PITCH.RIGHT_PENALTY_SPOT_X, absZ);
+      const isNorthTechZone =
+        worldZ < -32.6 &&
+        Math.abs(absX - 11.5) < 6.0 &&
+        Math.abs(worldZ + 33.45) < 0.75;
+
+      if (goalMouthDist < 3.1) {
+        const w = 1 - goalMouthDist / 3.1;
+        rough = rough * (1 - w * 0.72) + 234 * (w * 0.72);
+      } else if (penSpotDist < 1.35) {
+        const w = (1 - penSpotDist / 1.35) * 0.55;
+        rough = rough * (1 - w) + 228 * w;
+      } else if (isNorthTechZone) {
+        rough = rough * 0.65 + 222 * 0.35;
       }
 
-      const v = Math.max(100, Math.min(245, Math.round(rough)));
+      // Box cleat scuffs
+      if (absX > 36.2 && absX < 52.2 && absZ < 17.5) {
+        const cellX = Math.floor(worldX * 2.3);
+        const cellZ = Math.floor(worldZ * 2.3);
+        if (hash2d(cellX + 17.3, cellZ + 41.9) > 0.87) {
+          rough = Math.max(rough, 224);
+        }
+      }
+
+      const v = Math.max(96, Math.min(246, Math.round(rough)));
       const idx = (py * W + px) * 4;
       data[idx] = v;
       data[idx + 1] = v;
@@ -697,7 +777,7 @@ export function createGoalNetTexture(): THREE.CanvasTexture {
  * directionality and high-frequency grass blade micro-ridges.
  */
 export function createPitchNormalTexture(): THREE.CanvasTexture {
-  const key = 'pitch_normal_1024x512_v1';
+  const key = 'pitch_normal_1024x512_v2';
   const cached = textureCache.get(key);
   if (cached) return cached;
 
@@ -711,17 +791,39 @@ export function createPitchNormalTexture(): THREE.CanvasTexture {
     return fallback;
   }
 
-  // Precompute scalar turf blade height-field so central differences are fast and crisp
+  // Precompute scalar turf blade height-field so central differences are crisp and sharp
   const heights = new Float32Array(W * H);
   for (let py = 0; py < H; py++) {
     const rowOffset = py * W;
+    const worldZ = (py / H - 0.5) * PITCH.WIDTH;
+    const absZ = Math.abs(worldZ);
     for (let px = 0; px < W; px++) {
-      const fine = hash2d(px * 0.93, py * 0.93);
-      const tuft = hash2d(Math.floor(px * 0.35), Math.floor(py * 0.35));
+      const worldX = (px / W - 0.5) * PITCH.LENGTH;
+      const absX = Math.abs(worldX);
+
+      const fine = hash2d(px * 0.97, py * 0.97);
+      const blade = hash2d(px * 1.43, Math.floor(py * 0.45));
+      const tuft = hash2d(Math.floor(px * 0.32), Math.floor(py * 0.32));
       const bladeWave =
-        Math.sin(px * 1.18 + tuft * 3.8) * 0.42 +
-        Math.cos(py * 1.32 + fine * 2.2) * 0.32;
-      heights[rowOffset + px] = fine * 0.58 + tuft * 0.24 + bladeWave * 0.35;
+        Math.sin(px * 1.38 + tuft * 4.2) * 0.48 +
+        Math.cos(py * 1.52 + fine * 2.5) * 0.36;
+      let h = fine * 0.55 + blade * 0.25 + tuft * 0.2 + bladeWave * 0.42;
+
+      // Subtle cleat scuff groove depressions inside penalty boxes & goalmouths
+      if (absX > 36.2 && absX < 52.2 && absZ < 17.5) {
+        const cellX = Math.floor(worldX * 2.3);
+        const cellZ = Math.floor(worldZ * 2.3);
+        if (hash2d(cellX + 17.3, cellZ + 41.9) > 0.87) {
+          const localU = (worldX * 2.3 - cellX) - 0.5;
+          const localV = (worldZ * 2.3 - cellZ) - 0.5;
+          const scuffDist = Math.hypot(localU * 1.4, localV * 0.7);
+          if (scuffDist < 0.28) {
+            h -= (1 - scuffDist / 0.28) * 0.65;
+          }
+        }
+      }
+
+      heights[rowOffset + px] = h;
     }
   }
 
@@ -729,11 +831,12 @@ export function createPitchNormalTexture(): THREE.CanvasTexture {
   const data = img.data;
   const stripeCountX = 20;
   const stripeCountZ = 14;
-  const microStrength = 0.55;
+  const microStrength = 0.72;
 
   for (let py = 0; py < H; py++) {
     const zNorm = py / H;
     const worldZ = (zNorm - 0.5) * PITCH.WIDTH;
+    const absZ = Math.abs(worldZ);
     const zBand = Math.floor(zNorm * stripeCountZ) % 2;
     const pyUp = py > 0 ? py - 1 : py;
     const pyDn = py < H - 1 ? py + 1 : py;
@@ -741,6 +844,7 @@ export function createPitchNormalTexture(): THREE.CanvasTexture {
     for (let px = 0; px < W; px++) {
       const xNorm = px / W;
       const worldX = (xNorm - 0.5) * PITCH.LENGTH;
+      const absX = Math.abs(worldX);
       const xBand = Math.floor(xNorm * stripeCountX) % 2;
       const pxL = px > 0 ? px - 1 : px;
       const pxR = px < W - 1 ? px + 1 : px;
@@ -750,13 +854,17 @@ export function createPitchNormalTexture(): THREE.CanvasTexture {
       const hUp = heights[pyUp * W + px];
       const hDn = heights[pyDn * W + px];
 
-      // Flatten relief slightly inside muddy/worn goalmouth & penalty spot regions
-      const goalMouthDist = Math.hypot((Math.abs(worldX) - 50.6) * 0.75, Math.abs(worldZ) * 0.55);
-      const wearFlatten = goalMouthDist < 2.6 ? 1 - (1 - goalMouthDist / 2.6) * 0.55 : 1.0;
+      // Flatten grass blade relief inside muddy/worn goalmouth & penalty spot regions
+      const goalMouthDist = Math.hypot((absX - 50.8) * 0.72, absZ * 0.48);
+      const penSpotDist = Math.hypot(absX - PITCH.RIGHT_PENALTY_SPOT_X, absZ);
+      let wearFlatten = goalMouthDist < 3.1 ? 1 - (1 - goalMouthDist / 3.1) * 0.58 : 1.0;
+      if (penSpotDist < 1.1) {
+        wearFlatten = Math.min(wearFlatten, 1 - (1 - penSpotDist / 1.1) * 0.42);
+      }
 
       // Tangent slopes + directional roller lean per mowed stripe
-      const mowBiasX = (xBand === 0 ? 0.14 : -0.14) * wearFlatten;
-      const mowBiasY = (zBand === 0 ? 0.045 : -0.045) * wearFlatten;
+      const mowBiasX = (xBand === 0 ? 0.16 : -0.16) * wearFlatten;
+      const mowBiasY = (zBand === 0 ? 0.05 : -0.05) * wearFlatten;
 
       let nx = (hL - hR) * microStrength * wearFlatten + mowBiasX;
       let ny = (hDn - hUp) * microStrength * wearFlatten + mowBiasY;
@@ -1273,6 +1381,167 @@ export function createAnamorphicFlareTexture(): THREE.CanvasTexture {
   ctx.putImageData(img, 0, 0);
 
   const tex = configureTexture(canvas, THREE.SRGBColorSpace, 2);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Soft dark radial contact shadow disc (128x128) for player boots & root grounding.
+ */
+export function createContactShadowTexture(): THREE.CanvasTexture {
+  const key = 'contact_shadow_128_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 128;
+  const C = S * 0.5;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace, 2);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  ctx.clearRect(0, 0, S, S);
+  const grad = ctx.createRadialGradient(C, C, 2, C, C, C);
+  grad.addColorStop(0.0, 'rgba(4, 7, 13, 0.78)');
+  grad.addColorStop(0.32, 'rgba(4, 7, 13, 0.56)');
+  grad.addColorStop(0.68, 'rgba(4, 7, 13, 0.22)');
+  grad.addColorStop(1.0, 'rgba(4, 7, 13, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, S, S);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 2);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const radius = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+/**
+ * Crisp Hawk-Eye Goal-Line Technology (GLT) 3D floating readout badge (512x160).
+ * Displays e.g. "NO GOAL · -2.8 mm" or "GOAL · +1.6 mm".
+ */
+export function createGltBadgeTexture(
+  headline: string,
+  isGoal: boolean
+): THREE.CanvasTexture {
+  const key = `glt_badge_${headline}_${isGoal ? 1 : 0}_v1`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 512;
+  const H = 160;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  ctx.clearRect(0, 0, W, H);
+
+  const accent = isGoal ? '#10b981' : '#ff2e4c';
+  const accentSoft = isGoal ? 'rgba(16, 185, 129, 0.22)' : 'rgba(255, 46, 76, 0.24)';
+  const tagText = isGoal ? 'HAWK-EYE GLT // BALL CROSSED' : 'HAWK-EYE GLT // NOT CROSSED';
+
+  // Outer card background
+  ctx.save();
+  drawRoundedRectPath(ctx, 6, 6, W - 12, H - 12, 18);
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, 'rgba(6, 10, 20, 0.96)');
+  bg.addColorStop(1, 'rgba(11, 20, 38, 0.96)');
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = accent;
+  ctx.stroke();
+  ctx.clip();
+
+  // Left vertical accent pill
+  ctx.fillStyle = accent;
+  ctx.fillRect(6, 6, 12, H - 12);
+
+  // Subtle top header glow bar
+  ctx.fillStyle = accentSoft;
+  ctx.fillRect(18, 6, W - 24, 48);
+
+  // Mini Hawk-Eye ball vs goal-line diagram inside left medallion
+  const diaCx = 68;
+  const diaCy = 86;
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.95)';
+  ctx.beginPath();
+  ctx.arc(diaCx, diaCy, 34, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Vertical goal line inside diagram
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 3.5;
+  ctx.beginPath();
+  ctx.moveTo(diaCx - 6, diaCy - 26);
+  ctx.lineTo(diaCx - 6, diaCy + 26);
+  ctx.stroke();
+
+  // Ball sphere relative to goal line
+  const ballOffset = isGoal ? 11 : -4;
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.arc(diaCx + ballOffset, diaCy, 12, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Top telemetry tag
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#00e5ff';
+  ctx.font = '800 18px "Consolas", "Roboto Mono", monospace';
+  ctx.fillText(tagText, 118, 32);
+
+  // Main headline ("NO GOAL · -2.8 mm" / "GOAL · +1.6 mm")
+  const text = headline.trim() || (isGoal ? 'GOAL' : 'NO GOAL');
+  let fontSize = 40;
+  if (text.length > 22) fontSize = 28;
+  else if (text.length > 16) fontSize = 33;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `900 ${fontSize}px "Inter", "Segoe UI", Arial, sans-serif`;
+  ctx.fillText(text, 118, 96);
+
+  // Bottom verification subline
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '700 15px "Consolas", "Roboto Mono", monospace';
+  ctx.fillText('3D MILLIMETRE CALIBRATION VERIFIED', 118, 134);
+
+  ctx.restore();
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 4);
   textureCache.set(key, tex);
   return tex;
 }

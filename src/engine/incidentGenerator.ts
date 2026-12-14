@@ -2445,6 +2445,1397 @@ function buildHandballBlitz(
 }
 
 // ---------------------------------------------------------------------------
+// Template 5: Procedural Goal-Line Technology (GLT) Millimeter Save / Goal
+// ---------------------------------------------------------------------------
+
+function buildGltBlitz(
+  seed: number,
+  home: ClubPreset,
+  away: ClubPreset,
+  weather: WeatherCondition,
+  refName: string,
+  rng: () => number
+): VarIncident {
+  const randRange = (min: number, max: number) => min + rng() * (max - min);
+  const randInt = (min: number, max: number) => Math.floor(min + rng() * (max - min + 1));
+
+  const isGoal = rng() < 0.5;
+  const absMarginMm = Math.round(randRange(1.2, 4.5) * 10) / 10;
+  const marginMm = isGoal ? absMarginMm : -absMarginMm;
+  const absMmStr = absMarginMm.toFixed(1);
+  const signedMmStr = isGoal ? `+${absMmStr}` : `-${absMmStr}`;
+
+  const apexFrame = randInt(72, 86);
+  const apexTime = apexFrame / 50;
+  const headTime = round2(apexTime - 0.48);
+  const crossTime = round2(apexTime - 1.04);
+  const clearTime = round2(apexTime + 0.78);
+
+  const apexY = round2(randRange(0.28, 0.85));
+  const apexZ = round2(randRange(-1.45, 1.45));
+  const ballCenterX = round4(PITCH.RIGHT_GOAL_LINE_X + PITCH.BALL_RADIUS + marginMm / 1000);
+  const trailingEdgeX = round4(ballCenterX - PITCH.BALL_RADIUS);
+
+  const onFieldGoal = rng() < 0.5;
+  const minute = `${randInt(24, 90)}'`;
+  const scoreH = randInt(0, 2);
+  const scoreA = randInt(0, 2);
+
+  const crossSide = apexZ >= 0 ? -1 : 1;
+  const crossZ = crossSide * round2(randRange(7.5, 9.5));
+  const divePreset = apexZ >= 0 ? 'diveLeft' : 'diveRight';
+
+  const actors: ActorConfig[] = [
+    {
+      id: `blitz-glt-gk-${seed}`,
+      name: away.gk.name,
+      number: away.gk.number,
+      role: 'goalkeeper',
+      team: 'away',
+      skinTone: away.gk.skinTone,
+      hairColor: away.gk.hairColor,
+      hairStyle: away.gk.hairStyle,
+      bootColor: away.gk.bootColor,
+      glovesColor: away.gk.glovesColor,
+      isKeySubject: true,
+      keyframes: [
+        { t: 0.0, pos: [52.1, 0, round2(-apexZ * 0.4)], yaw: Math.PI, preset: 'idle' },
+        { t: headTime, pos: [52.15, 0, round2(-apexZ * 0.25)], yaw: Math.PI, preset: 'shield' },
+        { t: round2(apexTime - 0.16), pos: [52.26, 0.12, round2(apexZ * 0.25)], yaw: 2.95, preset: divePreset, hipsDrop: 0.44 },
+        { t: apexTime, pos: [52.36, 0.24, round2(apexZ * 0.45)], yaw: 2.9, preset: divePreset, hipsDrop: 0.62 },
+        { t: round2(apexTime + 0.46), pos: [52.12, 0, round2(apexZ * 0.8)], yaw: 2.75, preset: 'fall', hipsDrop: 0.72 },
+        { t: 4.0, pos: [51.3, 0, round2(apexZ * 0.4)], yaw: 3.0, preset: 'idle' },
+      ],
+    },
+    {
+      id: `blitz-glt-st-${seed}`,
+      name: home.st.name,
+      number: home.st.number,
+      role: 'attacker',
+      team: 'home',
+      skinTone: home.st.skinTone,
+      hairColor: home.st.hairColor,
+      hairStyle: home.st.hairStyle,
+      bootColor: home.st.bootColor,
+      isCaptain: home.st.isCaptain,
+      isKeySubject: true,
+      keyframes: [
+        { t: 0.0, pos: [44.2, 0, round2(-apexZ * 1.4)], yaw: 0.14 * crossSide, preset: 'sprint', stridePhase: 0 },
+        { t: headTime, pos: [49.1, 0.42, round2(-apexZ * 0.6)], yaw: 0.1 * crossSide, preset: 'headerJump' },
+        { t: round2(headTime + 0.4), pos: [49.7, 0, round2(-apexZ * 0.4)], yaw: 0.05, preset: 'stumble', hipsDrop: 0.2 },
+        { t: round2(apexTime + 0.54), pos: [50.2, 0, round2(apexZ * 0.9)], yaw: -0.45, preset: isGoal ? 'celebrate' : 'armOut' },
+        { t: 4.0, pos: [50.4, 0, round2(apexZ * 1.4)], yaw: -0.7, preset: isGoal ? 'celebrate' : 'armOut' },
+      ],
+    },
+    {
+      id: `blitz-glt-wg-${seed}`,
+      name: home.wg.name,
+      number: home.wg.number,
+      role: 'attacker',
+      team: 'home',
+      skinTone: home.wg.skinTone,
+      hairColor: home.wg.hairColor,
+      hairStyle: home.wg.hairStyle,
+      bootColor: home.wg.bootColor,
+      keyframes: [
+        { t: 0.0, pos: [41.2, 0, round2(crossZ + crossSide * 1.4)], yaw: -crossSide * 0.35, preset: 'sprint', stridePhase: 0 },
+        { t: round2(crossTime - 0.1), pos: [44.1, 0, round2(crossZ + crossSide * 0.2)], yaw: -crossSide * 0.75, preset: 'kickWindup' },
+        { t: crossTime, pos: [44.45, 0, crossZ], yaw: -crossSide * 0.95, preset: 'kickStrike' },
+        { t: round2(crossTime + 0.33), pos: [44.9, 0, round2(crossZ - crossSide * 0.4)], yaw: -crossSide * 1.1, preset: 'kickFollow' },
+        { t: 4.0, pos: [47.8, 0, round2(crossZ * 0.35)], yaw: -crossSide * 0.3, preset: isGoal ? 'celebrate' : 'idle' },
+      ],
+    },
+    {
+      id: `blitz-glt-cb-${seed}`,
+      name: away.cb.name,
+      number: away.cb.number,
+      role: 'defender',
+      team: 'away',
+      skinTone: away.cb.skinTone,
+      hairColor: away.cb.hairColor,
+      hairStyle: away.cb.hairStyle,
+      bootColor: away.cb.bootColor,
+      isCaptain: away.cb.isCaptain,
+      keyframes: [
+        { t: 0.0, pos: [46.2, 0, round2(-apexZ * 0.3)], yaw: 2.7, preset: 'jog', stridePhase: 0 },
+        { t: headTime, pos: [49.4, 0, round2(-apexZ * 0.1)], yaw: 2.9, preset: 'headerJump' },
+        { t: round2(clearTime - 0.12), pos: [47.2, 0, round2(apexZ * 1.3 + 0.6)], yaw: 2.5, preset: 'kickWindup' },
+        { t: clearTime, pos: [46.8, 0, round2(apexZ * 1.35 + 0.4)], yaw: 2.4, preset: 'kickStrike' },
+        { t: 4.0, pos: [46.2, 0, round2(apexZ * 1.1)], yaw: 0.2, preset: 'armOut' },
+      ],
+    },
+    {
+      id: `blitz-glt-ar-${seed}`,
+      name: 'AR1 Goal-Line Official',
+      number: 0,
+      role: 'assistant',
+      team: 'official',
+      skinTone: '#ecc4a5',
+      hairColor: '#3a2c22',
+      hairStyle: 'short',
+      bootColor: '#111111',
+      keyframes: [
+        { t: 0.0, pos: [48.5, 0, 34.4], yaw: -1.57, preset: 'refRun', stridePhase: 0 },
+        { t: apexTime, pos: [52.5, 0, 34.4], yaw: -1.57, preset: 'idle' },
+        { t: 4.0, pos: [52.5, 0, 34.4], yaw: -1.57, preset: 'idle' },
+      ],
+    },
+    makeRefereeActor(`blitz-glt-ref-${seed}`, refName, [37.5, 0, 2.5], [43.5, 0, 1.5], round2(apexTime + 1.05)),
+  ];
+
+  const ballKeyframes: BallKeyframe[] = [
+    { t: 0.0, pos: [43.2, 0.11, round2(crossZ + crossSide * 0.6)], spinAxis: [0, 0, 1], spinRate: 5 },
+    { t: crossTime, pos: [44.6, 0.35, crossZ], spinAxis: [1, 0, -0.3 * crossSide], spinRate: 16 },
+    { t: headTime, pos: [49.2, 2.1, round2(-apexZ * 0.55)], spinAxis: [0, 1, 0.2], spinRate: 18 },
+    { t: round2(apexTime - 0.22), pos: [51.5, round2(apexY + 0.72), round2(apexZ * 0.45)], spinAxis: [0, 0, 1], spinRate: 20 },
+    { t: apexTime, pos: [ballCenterX, apexY, apexZ], spinAxis: [0, 1, 0], spinRate: 8 },
+    { t: round2(apexTime + 0.28), pos: [50.7, round2(Math.max(0.32, apexY + 0.1)), round2(apexZ * 1.15)], spinAxis: [1, 0, 0], spinRate: 14 },
+    { t: clearTime, pos: [46.8, 0.22, round2(apexZ * 1.35 + 0.3)], spinAxis: [0, 0, 1], spinRate: 16 },
+    { t: 4.0, pos: [38.5, 0.11, round2(apexZ * 1.5 - 3.6)], spinAxis: [0, 0, 1], spinRate: 4 },
+  ];
+
+  const cameras: CameraPreset[] = [
+    {
+      id: 'cam1_wide',
+      code: 'CAM 01',
+      name: 'Broadcast Main Gantry',
+      shortLabel: 'Wide TV',
+      fov: 38,
+      basePos: [40.0, 16.5, 30.0],
+      targetPos: [50.5, 0.8, 0.0],
+      followBall: 0.25,
+      lensType: '24mm Broadcast Zoom',
+    },
+    {
+      id: 'cam2_offside',
+      code: 'CAM 02',
+      name: 'Six-Yard Box Tactical',
+      shortLabel: 'Box High',
+      fov: 28,
+      basePos: [45.0, 8.5, 22.0],
+      targetPos: [52.0, 0.6, apexZ * 0.5],
+      followBall: 0.08,
+      lensType: '85mm Telephoto',
+    },
+    {
+      id: 'cam3_behind_goal',
+      code: 'CAM 03',
+      name: 'Behind Goal Net Cam',
+      shortLabel: 'Behind Goal',
+      fov: 32,
+      basePos: [56.2, 1.75, apexZ],
+      targetPos: [52.2, apexY, apexZ],
+      followBall: 0.05,
+      lensType: '35mm Goal-Net Cam',
+      recommended: true,
+    },
+    {
+      id: 'cam4_low_reverse',
+      code: 'CAM 04',
+      name: 'Low Reverse Goal Post',
+      shortLabel: 'Low Reverse',
+      fov: 18,
+      basePos: [52.5, 0.95, -7.2],
+      targetPos: [52.5, apexY, apexZ],
+      followBall: 0,
+      lensType: '150mm Post-Line',
+    },
+    {
+      id: 'cam5_touchline',
+      code: 'CAM 05',
+      name: 'Touchline Steadicam',
+      shortLabel: 'Touchline',
+      fov: 24,
+      basePos: [50.5, 1.8, 17.5],
+      targetPos: [52.4, apexY, apexZ],
+      followBall: 0.1,
+      handheldSway: 0.04,
+      lensType: '120mm Steadicam',
+    },
+    {
+      id: 'cam6_spider',
+      code: 'CAM 06',
+      name: 'Spider Overhead Goal-Line',
+      shortLabel: 'Spider Cam',
+      fov: 16,
+      basePos: [52.5, 11.5, apexZ],
+      targetPos: [52.5, apexY, apexZ],
+      followBall: 0,
+      lensType: '50mm Vertical Optical',
+      recommended: true,
+    },
+    {
+      id: 'cam7_line_rail',
+      code: 'CAM 07',
+      name: 'GLT Goal-Line Rail (X=52.50)',
+      shortLabel: 'Goal Rail',
+      fov: 13,
+      basePos: [52.5, 1.15, 14.5],
+      targetPos: [52.5, apexY, apexZ],
+      followBall: 0,
+      lensType: '200mm Hawk-Eye Rail',
+      recommended: true,
+    },
+  ];
+
+  const needsOverturn = isGoal !== onFieldGoal;
+  const preferredActionType = needsOverturn ? 'FACTUAL_OVERTURN' : 'CONFIRM_ON_FIELD';
+  const correctId = isGoal
+    ? needsOverturn
+      ? 'blitz-glt-overturn-goal'
+      : 'blitz-glt-confirm-goal'
+    : needsOverturn
+      ? 'blitz-glt-overturn-nogoal'
+      : 'blitz-glt-confirm-nogoal';
+
+  const optOverturn: RulingOption = !onFieldGoal
+    ? {
+        id: isGoal ? 'blitz-glt-overturn-goal' : 'blitz-glt-overturn-goal-wrong',
+        label: 'FACTUAL OVERTURN: GOAL AWARDED (GLT CONFIRMED)',
+        sublabel: isGoal
+          ? `GLT Replay confirms trailing edge X=${trailingEdgeX.toFixed(4)}m cleared X=52.5000m by +${absMmStr} mm at Frame ${apexFrame}.`
+          : `Overturn clearance and award goal at Frame ${apexFrame}.`,
+        actionType: 'FACTUAL_OVERTURN',
+        lawReference: 'IFAB Law 10.1 & GLT Protocol — Whole Ball Over Line',
+      }
+    : {
+        id: isGoal ? 'blitz-glt-overturn-nogoal-wrong' : 'blitz-glt-overturn-nogoal',
+        label: 'FACTUAL OVERTURN: NO GOAL (SHORT OF CROSSING)',
+        sublabel: !isGoal
+          ? `GLT Replay proves trailing edge X=${trailingEdgeX.toFixed(4)}m remained ${absMmStr} mm short of X=52.5000m at Frame ${apexFrame}.`
+          : `Disallow on-field goal as short of crossing goal line.`,
+        actionType: 'FACTUAL_OVERTURN',
+        lawReference: 'IFAB Law 10.1 & GLT Protocol — Factual No Goal',
+      };
+
+  const optConfirm: RulingOption = onFieldGoal
+    ? {
+        id: isGoal ? 'blitz-glt-confirm-goal' : 'blitz-glt-confirm-goal-wrong',
+        label: 'CONFIRM ON-FIELD: GOAL STANDS (GLT CONFIRMED)',
+        sublabel: isGoal
+          ? `GLT confirms whole sphere crossed X=52.5000m by +${absMmStr} mm before keeper clawed it back.`
+          : `Uphold on-field goal call across X=52.5000m.`,
+        actionType: 'CONFIRM_ON_FIELD',
+        lawReference: 'IFAB Law 10.1 — Goal Confirmed',
+      }
+    : {
+        id: isGoal ? 'blitz-glt-confirm-nogoal-wrong' : 'blitz-glt-confirm-nogoal',
+        label: 'CONFIRM ON-FIELD: NO GOAL (CLEARANCE STANDS)',
+        sublabel: !isGoal
+          ? `GLT confirms ball remained ${absMmStr} mm short of crossing X=52.5000m.`
+          : `Uphold on-field no-goal call despite goal-line scramble.`,
+        actionType: 'CONFIRM_ON_FIELD',
+        lawReference: 'IFAB Law 10.1 — No Goal Confirmed',
+      };
+
+  const optTrapOfr: RulingOption = {
+    id: 'blitz-glt-ofr-trap',
+    label: 'RECOMMEND OFR: REFEREE MONITOR CHECK ON GOAL LINE',
+    sublabel: 'Send referee to pitchside monitor to judge millimeter GLT overhang.',
+    actionType: 'RECOMMEND_OFR',
+    lawReference: 'VAR Protocol — Factual GLT Calls Bypass OFR',
+  };
+
+  return {
+    id: `blitz-goal_line-glt-${seed}`,
+    index: 100 + (seed % 900),
+    title: `BLITZ · ${home.code} vs ${away.code} GLT Millimeter Check`,
+    subtitle: `${signedMmStr} mm ${isGoal ? 'across X=52.50m' : 'short of crossing'} at Frame ${apexFrame} scramble`,
+    category: 'goal_line',
+    difficulty: 'TIGHT',
+    competition: 'VAR Blitz · Premier League',
+    stadium: home.stadium,
+    minute,
+    homeTeam: { name: home.name, code: home.code, score: scoreH, kit: home.kit },
+    awayTeam: { name: away.name, code: away.code, score: scoreA, kit: away.kit },
+    weather,
+    isProcedural: true,
+    blitzSeed: seed,
+    durationSec: 4.0,
+    fps: PITCH.FPS,
+    defaultFrame: apexFrame,
+    onFieldCall: onFieldGoal
+      ? {
+          decision: 'GOAL AWARDED',
+          detail: `Referee signalled goal during the scramble as ${away.gk.name} clawed the header away near the line.`,
+          flagStatus: 'NO FLAG',
+        }
+      : {
+          decision: 'NO GOAL — PLAY ON',
+          detail: `Referee waved play on after ${away.gk.name} scooped the looping header back from the line.`,
+          flagStatus: 'NO FLAG',
+        },
+    commsTranscript: [
+      {
+        tLabel: '00:02',
+        speaker: 'REF',
+        text: onFieldGoal
+          ? 'Awarded goal live — wait, check Hawk-Eye watch sync immediately!'
+          : 'Keeper clawed it away! Holding restart to check GLT millimeters!',
+      },
+      {
+        tLabel: '00:07',
+        speaker: 'RO',
+        text: `Locking Frame ${apexFrame} on Cam 7 Goal-Line Rail and Cam 6 Spider. Engaging GLT Virtual Replay.`,
+      },
+      {
+        tLabel: '00:13',
+        speaker: 'AVAR',
+        text: `Ball center X=${ballCenterX.toFixed(4)}m minus 110.0 mm radius = trailing edge X=${trailingEdgeX.toFixed(4)}m (${signedMmStr} mm vs 52.5000m).`,
+      },
+      {
+        tLabel: '00:18',
+        speaker: 'VAR',
+        text: `Factual GLT result: ${isGoal ? 'GOAL' : 'NO GOAL'} (${signedMmStr} mm). ${needsOverturn ? 'Overturning on-field decision without OFR.' : 'Confirming on-field decision.'}`,
+      },
+    ],
+    toolsEnabled: {
+      offsideLines: false,
+      boxLineLaser: false,
+      goalBylineLaser: true,
+      saotSkeleton: false,
+      contactMarker: true,
+      gltReplay: true,
+    },
+    lineOverlayType: 'goal_line',
+    focusCenter: [52.5, apexY, apexZ],
+    actors,
+    ballKeyframes,
+    cameras,
+    rulingOptions: [optOverturn, optConfirm, optTrapOfr],
+    timelineEvents: [
+      {
+        frame: Math.round(crossTime * 50),
+        type: 'kick',
+        label: `Right-Flank Cross (${home.wg.name})`,
+        pos: [44.6, 0.35, crossZ],
+        intensity: 0.85,
+        sound: 'kick',
+        fx: weather === 'drizzle' ? 'water_spray' : 'turf_divot',
+      },
+      {
+        frame: Math.round(headTime * 50),
+        type: 'impact',
+        label: `Looping Header (${home.st.name})`,
+        pos: [49.2, 2.1, round2(-apexZ * 0.55)],
+        intensity: 0.9,
+        sound: 'kick',
+        fx: 'shock_ring',
+      },
+      {
+        frame: apexFrame,
+        type: 'impact',
+        label: `GLT Apex (${signedMmStr} mm)`,
+        pos: [ballCenterX, apexY, apexZ],
+        intensity: 1.0,
+        sound: 'chime',
+        fx: 'chalk_dust',
+      },
+      {
+        frame: Math.round(clearTime * 50),
+        type: 'kick',
+        label: `Goal-Line Clearance (${away.cb.name})`,
+        pos: [46.8, 0.22, round2(apexZ * 1.35 + 0.3)],
+        intensity: 0.82,
+        sound: 'kick',
+        fx: 'turf_divot',
+      },
+    ],
+    groundTruth: {
+      correctRulingId: correctId,
+      preferredActionType,
+      summaryTitle: isGoal
+        ? `GOAL AWARDED (+${absMmStr} MM ACROSS LINE)`
+        : `NO GOAL (-${absMmStr} MM SHORT OF CROSSING)`,
+      technicalExplanation: `Under IFAB Law 10.1, the ENTIRE ball (radius 110.0 mm) must cross X=52.5000m (center X > 52.6100m). At Frame ${apexFrame} (t=${apexTime.toFixed(2)}s), GLT Virtual Replay places ball center at [${ballCenterX.toFixed(4)}, ${apexY.toFixed(2)}, ${apexZ.toFixed(2)}], putting its trailing edge at X=${trailingEdgeX.toFixed(4)}m — ${absMmStr} mm ${isGoal ? 'over the goal line (Goal)' : 'short of crossing (No Goal)'}. Factual call bypasses OFR.`,
+      lawArticle: 'IFAB Law 10.1 (Goal Scored) & GLT Protocol',
+      contactFrame: apexFrame,
+      keyCameraIds: ['cam7_line_rail', 'cam6_spider', 'cam3_behind_goal'],
+      needsRealTimeCheck: false,
+      gltTruth: {
+        isGoal,
+        marginMm,
+        goalLineX: PITCH.RIGHT_GOAL_LINE_X,
+        ballCenterPos: [ballCenterX, apexY, apexZ],
+        keyFrame: apexFrame,
+        headline: `${isGoal ? 'GOAL' : 'NO GOAL'} · ${signedMmStr} mm`,
+      },
+      spatialTruth: {
+        label: 'GLT Goal-Line Margin',
+        measuredValue: `${signedMmStr} mm (${isGoal ? 'Goal' : 'No Goal'})`,
+        detail: `Ball center X=${ballCenterX.toFixed(4)}m minus 0.1100m radius = ${trailingEdgeX.toFixed(4)}m trailing edge vs X=52.5000m at Frame ${apexFrame}.`,
+        focusPoint: [ballCenterX, apexY, apexZ],
+      },
+    },
+    fanReactions: {
+      ifCorrect: {
+        homeSentiment: isGoal ? 96 : 14,
+        awaySentiment: isGoal ? 12 : 96,
+        neutralSentiment: 91,
+        headline: `${absMmStr} MILLIMETRES!! GLT SETTLES DRAMA AT ${home.stadium.toUpperCase()}`,
+        punditVerdict: `Cam 7 Goal-Line Rail and GLT Virtual Replay at Frame ${apexFrame} resolve this ${absMmStr} mm margin cleanly without an unnecessary OFR delay.`,
+        posts: [
+          {
+            handle: home.fanHandle,
+            displayName: home.fanDisplay,
+            badge: 'home',
+            text: isGoal
+              ? `+${absMmStr} MM!! THE ENTIRE BALL CROSSED BEFORE ${away.gk.name} CLAWED IT OUT!!`
+              : `${absMmStr} mm short?! Unbelievable save on the line by ${away.gk.name} — GLT graphic is ruthless.`,
+            likes: '28.9K',
+            reposts: '5.6K',
+            timeAgo: 'Just now',
+          },
+          {
+            handle: away.fanHandle,
+            displayName: away.fanDisplay,
+            badge: 'away',
+            text: isGoal
+              ? `Brutal by ${absMmStr} mm! Looked like ${away.gk.name} kept it out in real time, fair play to Hawk-Eye.`
+              : `-${absMmStr} MM!! WHAT A SAVE BY ${away.gk.name.toUpperCase()}!!`,
+            likes: '26.1K',
+            reposts: '4.9K',
+            timeAgo: 'Just now',
+          },
+          {
+            handle: '@PGMOL_KMI',
+            displayName: 'PGMOL Match Centre',
+            badge: 'pgmol',
+            verified: true,
+            text: `${minute} ${home.code} ${scoreH}-${scoreA} ${away.code}: Factual GLT check confirmed (${signedMmStr} mm at Frame ${apexFrame}).`,
+            likes: '9.3K',
+            reposts: '1.8K',
+            timeAgo: 'Just now',
+          },
+        ],
+      },
+      ifWrong: {
+        homeSentiment: isGoal ? 6 : 91,
+        awaySentiment: isGoal ? 90 : 5,
+        neutralSentiment: 9,
+        headline: `GLT BLITZ FIASCO: ${absMmStr} MM GOAL-LINE MARGIN MISSED!`,
+        punditVerdict: `Engaging GLT Virtual Replay or inspecting Cam 7 Goal-Line Rail immediately reveals the ${signedMmStr} mm sphere position at Frame ${apexFrame}.`,
+        posts: [
+          {
+            handle: '@HawkEyeStats',
+            displayName: 'Optical Tracking Feed',
+            badge: 'pgmol',
+            verified: true,
+            text: `GLT tracking at Frame ${apexFrame} clearly placed trailing ball edge at X=${trailingEdgeX.toFixed(4)}m (${signedMmStr} mm)!`,
+            likes: '31.4K',
+            reposts: '7.2K',
+            timeAgo: 'Just now',
+          },
+        ],
+      },
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Template 6: Procedural DOGSO vs. Genuine Attempt (Double Jeopardy)
+// ---------------------------------------------------------------------------
+
+function buildDogsoBlitz(
+  seed: number,
+  home: ClubPreset,
+  away: ClubPreset,
+  weather: WeatherCondition,
+  refName: string,
+  rng: () => number
+): VarIncident {
+  const randRange = (min: number, max: number) => min + rng() * (max - min);
+  const randInt = (min: number, max: number) => Math.floor(min + rng() * (max - min + 1));
+
+  const isGenuineAttempt = rng() < 0.5;
+  const contactFrame = randInt(64, 80);
+  const contactTime = contactFrame / 50;
+  const touchTime = round2(contactTime - 0.48);
+  const contactX = round2(randRange(41.8, 45.2));
+  const contactZ = round2(randRange(-2.4, 2.4));
+  const missCm = randInt(8, 16);
+  const minute = `${randInt(19, 88)}'`;
+  const scoreH = randInt(0, 2);
+  const scoreA = randInt(0, 2);
+
+  const actors: ActorConfig[] = [
+    {
+      id: `blitz-dogso-att-${seed}`,
+      name: home.st.name,
+      number: home.st.number,
+      role: 'attacker',
+      team: 'home',
+      skinTone: home.st.skinTone,
+      hairColor: home.st.hairColor,
+      hairStyle: home.st.hairStyle,
+      bootColor: home.st.bootColor,
+      isCaptain: home.st.isCaptain,
+      isKeySubject: true,
+      keyframes: [
+        { t: 0.0, pos: [round2(contactX - 7.8), 0, round2(contactZ + 0.5)], yaw: -0.05, preset: 'sprint', stridePhase: 0 },
+        { t: touchTime, pos: [round2(contactX - 2.4), 0, round2(contactZ + 0.16)], yaw: -0.05, preset: 'kickStrike' },
+        { t: contactTime, pos: [contactX, 0, contactZ], yaw: -0.04, preset: 'sprint', hipsDrop: 0.06, stridePhase: 7 },
+        { t: round2(contactTime + 0.34), pos: [round2(contactX + 1.3), 0, contactZ], yaw: 0.08, preset: 'stumble', hipsDrop: 0.32 },
+        { t: round2(contactTime + 0.74), pos: [round2(contactX + 2.2), 0, round2(contactZ + 0.08)], yaw: 0.25, preset: 'fall', hipsDrop: 0.68 },
+        { t: 4.0, pos: [round2(contactX + 2.4), 0, round2(contactZ + 0.12)], yaw: 0.4, preset: 'fall', hipsDrop: 0.72 },
+      ],
+    },
+    {
+      id: `blitz-dogso-def-${seed}`,
+      name: away.cb.name,
+      number: away.cb.number,
+      role: 'defender',
+      team: 'away',
+      skinTone: away.cb.skinTone,
+      hairColor: away.cb.hairColor,
+      hairStyle: away.cb.hairStyle,
+      bootColor: away.cb.bootColor,
+      isCaptain: away.cb.isCaptain,
+      isKeySubject: true,
+      keyframes: isGenuineAttempt
+        ? [
+            { t: 0.0, pos: [round2(contactX - 7.2), 0, round2(contactZ - 1.15)], yaw: 0.14, preset: 'sprint', stridePhase: 0.3 },
+            { t: touchTime, pos: [round2(contactX - 2.8), 0, round2(contactZ - 0.8)], yaw: 0.22, preset: 'sprint', stridePhase: 5.0 },
+            {
+              t: contactTime,
+              pos: [round2(contactX - 0.55), 0, round2(contactZ - 0.56)],
+              yaw: 0.48,
+              preset: 'lungeTackle',
+              hipsDrop: 0.34,
+              joints: {
+                torsoPitch: 0.34,
+                rightHipPitch: 1.08,
+                rightKneePitch: 0.34,
+                rightAnklePitch: 0.12,
+                leftShoulderPitch: -0.35,
+                rightShoulderPitch: 0.25,
+              },
+            },
+            { t: round2(contactTime + 0.5), pos: [round2(contactX + 0.55), 0, round2(contactZ - 0.15)], yaw: 0.42, preset: 'stumble', hipsDrop: 0.28 },
+            { t: 4.0, pos: [round2(contactX + 0.5), 0, round2(contactZ - 0.9)], yaw: 2.85, preset: 'armOut' },
+          ]
+        : [
+            { t: 0.0, pos: [round2(contactX - 7.5), 0, round2(contactZ - 0.85)], yaw: 0.1, preset: 'sprint', stridePhase: 0.3 },
+            { t: touchTime, pos: [round2(contactX - 2.9), 0, round2(contactZ - 0.55)], yaw: 0.12, preset: 'sprint', stridePhase: 4.8 },
+            {
+              t: contactTime,
+              pos: [round2(contactX - 0.58), 0, round2(contactZ - 0.36)],
+              yaw: 0.24,
+              preset: 'armOut',
+              hipsDrop: 0.05,
+              joints: {
+                torsoPitch: 0.28,
+                leftShoulderPitch: 1.38,
+                leftShoulderRoll: 0.24,
+                leftElbowPitch: -0.32,
+                rightShoulderPitch: 1.24,
+                rightShoulderRoll: -0.24,
+                rightElbowPitch: -0.34,
+              },
+            },
+            { t: round2(contactTime + 0.48), pos: [round2(contactX + 0.35), 0, round2(contactZ - 0.2)], yaw: 0.18, preset: 'stumble', hipsDrop: 0.14 },
+            { t: 4.0, pos: [round2(contactX + 0.4), 0, round2(contactZ - 0.7)], yaw: 2.9, preset: 'armOut' },
+          ],
+    },
+    {
+      id: `blitz-dogso-cover-${seed}`,
+      name: away.fb.name,
+      number: away.fb.number,
+      role: 'defender',
+      team: 'away',
+      skinTone: away.fb.skinTone,
+      hairColor: away.fb.hairColor,
+      hairStyle: away.fb.hairStyle,
+      bootColor: away.fb.bootColor,
+      keyframes: [
+        { t: 0.0, pos: [33.5, 0, round2(contactZ + 6.8)], yaw: -0.22, preset: 'sprint', stridePhase: 0 },
+        { t: contactTime, pos: [39.8, 0, round2(contactZ + 5.0)], yaw: -0.32, preset: 'sprint', stridePhase: 7 },
+        { t: 4.0, pos: [43.2, 0, round2(contactZ + 2.8)], yaw: -0.8, preset: 'armOut' },
+      ],
+    },
+    {
+      id: `blitz-dogso-gk-${seed}`,
+      name: away.gk.name,
+      number: away.gk.number,
+      role: 'goalkeeper',
+      team: 'away',
+      skinTone: away.gk.skinTone,
+      hairColor: away.gk.hairColor,
+      hairStyle: away.gk.hairStyle,
+      bootColor: away.gk.bootColor,
+      glovesColor: away.gk.glovesColor,
+      keyframes: [
+        { t: 0.0, pos: [50.8, 0, 0.0], yaw: Math.PI, preset: 'idle' },
+        { t: contactTime, pos: [48.6, 0, round2(contactZ * 0.4)], yaw: 3.1, preset: 'shield' },
+        { t: 4.0, pos: [46.8, 0, round2(contactZ * 0.3)], yaw: 2.95, preset: 'armOut' },
+      ],
+    },
+    {
+      id: `blitz-dogso-ref-${seed}`,
+      name: refName,
+      number: 99,
+      role: 'referee',
+      team: 'official',
+      skinTone: '#f1c6a8',
+      hairColor: '#52525b',
+      hairStyle: 'buzz',
+      bootColor: '#111827',
+      keyframes: [
+        { t: 0.0, pos: [28.0, 0, round2(contactZ + 3.4)], yaw: 0.05, preset: 'refRun', stridePhase: 0 },
+        { t: contactTime, pos: [35.4, 0, round2(contactZ + 3.2)], yaw: -0.1, preset: 'refRun', stridePhase: 7 },
+        { t: round2(contactTime + 0.68), pos: [37.5, 0, round2(contactZ + 3.3)], yaw: -0.25, preset: 'refWhistle' },
+        { t: round2(contactTime + 1.15), pos: [39.2, 0, round2(contactZ + 2.6)], yaw: -0.45, preset: 'refPointSpot' },
+        { t: 3.2, pos: [round2(contactX - 2.0), 0, round2(contactZ + 1.4)], yaw: -2.4, preset: isGenuineAttempt ? 'refRedCard' : 'refYellowCard' },
+        { t: 4.0, pos: [round2(contactX - 1.8), 0, round2(contactZ + 1.2)], yaw: -2.5, preset: isGenuineAttempt ? 'refRedCard' : 'refYellowCard' },
+      ],
+    },
+  ];
+
+  const ballKeyframes: BallKeyframe[] = [
+    { t: 0.0, pos: [round2(contactX - 7.5), 0.11, round2(contactZ + 0.45)], spinAxis: [0, 0, 1], spinRate: 8 },
+    { t: touchTime, pos: [round2(contactX - 2.1), 0.11, round2(contactZ + 0.14)], spinAxis: [0, 0, 1], spinRate: 12 },
+    { t: contactTime, pos: [round2(contactX + 0.95), 0.11, round2(contactZ - 0.12)], spinAxis: [0, 0, 1], spinRate: 10 },
+    { t: round2(contactTime + 0.95), pos: [48.2, 0.11, round2(contactZ * 0.4)], spinAxis: [0, 0, 1], spinRate: 6 },
+    { t: 4.0, pos: [47.2, 0.11, round2(contactZ * 0.3)], spinAxis: [0, 0, 1], spinRate: 0 },
+  ];
+
+  const cameras: CameraPreset[] = [
+    {
+      id: 'cam1_wide',
+      code: 'CAM 01',
+      name: 'Broadcast Main Gantry',
+      shortLabel: 'Wide TV',
+      fov: 36,
+      basePos: [29.0, 15.5, 31.0],
+      targetPos: [contactX, 0.6, contactZ],
+      followBall: 0.35,
+      lensType: '24mm Broadcast Zoom',
+    },
+    {
+      id: 'cam2_offside',
+      code: 'CAM 02',
+      name: 'Penalty Box Side Rail',
+      shortLabel: 'Box Side',
+      fov: 22,
+      basePos: [contactX, 3.2, 23.0],
+      targetPos: [contactX, 0.5, contactZ],
+      followBall: 0,
+      lensType: '135mm Side Rail',
+    },
+    {
+      id: 'cam3_behind_goal',
+      code: 'CAM 03',
+      name: 'Behind Goal Net Cam',
+      shortLabel: 'Behind Goal',
+      fov: 28,
+      basePos: [56.5, 2.4, 0.0],
+      targetPos: [contactX, 0.6, contactZ],
+      followBall: 0.1,
+      lensType: '70mm Goal Net',
+    },
+    {
+      id: 'cam4_low_reverse',
+      code: 'CAM 04',
+      name: 'Low Reverse Contact Iso',
+      shortLabel: 'Low Reverse',
+      fov: 20,
+      basePos: [round2(contactX + 4.6), 1.15, round2(contactZ - 7.8)],
+      targetPos: [contactX, 0.55, contactZ],
+      followBall: 0,
+      handheldSway: 0.05,
+      lensType: '135mm Pitchside Reverse',
+      recommended: true,
+    },
+    {
+      id: 'cam5_touchline',
+      code: 'CAM 05',
+      name: 'Touchline Iso Cam',
+      shortLabel: 'Touchline',
+      fov: 22,
+      basePos: [round2(contactX - 1.2), 1.85, 19.5],
+      targetPos: [contactX, 0.6, contactZ],
+      followBall: 0.05,
+      handheldSway: 0.06,
+      lensType: '150mm Touchline Iso',
+      recommended: true,
+    },
+    {
+      id: 'cam6_spider',
+      code: 'CAM 06',
+      name: 'Spider Overhead Penalty',
+      shortLabel: 'Spider Cam',
+      fov: 28,
+      basePos: [contactX, 13.5, contactZ],
+      targetPos: [contactX, 0.2, contactZ],
+      followBall: 0,
+      lensType: '28mm Overhead Rig',
+      recommended: true,
+    },
+    {
+      id: 'cam7_line_rail',
+      code: 'CAM 07',
+      name: '18-Yard Line Laser Rail',
+      shortLabel: '18-Yd Rail',
+      fov: 24,
+      basePos: [36.0, 2.2, 22.0],
+      targetPos: [41.5, 0.5, contactZ],
+      followBall: 0,
+      lensType: '105mm Boundary Rail',
+    },
+  ];
+
+  const rulingOptions: RulingOption[] = isGenuineAttempt
+    ? [
+        {
+          id: 'blitz-dogso-ofr-downgrade',
+          label: 'RECOMMEND OFR: PENALTY STANDS — DOWNGRADE TO YELLOW (DOUBLE JEOPARDY)',
+          sublabel: `Inside box at X=${contactX.toFixed(1)}m, ${away.cb.name} made a genuine low lunge (~${missCm} cm from ball) with no pull/shove (Law 12.3).`,
+          actionType: 'RECOMMEND_OFR',
+          lawReference: 'IFAB Law 12.3 — DOGSO Genuine Attempt (Double Jeopardy)',
+        },
+        {
+          id: 'blitz-dogso-confirm-red',
+          label: 'CONFIRM ON-FIELD: PENALTY + RED CARD (DOGSO)',
+          sublabel: 'Uphold straight Red Card — judge defender made no genuine attempt to play the ball.',
+          actionType: 'CONFIRM_ON_FIELD',
+          lawReference: 'IFAB Law 12.3 — DOGSO Without Genuine Attempt',
+        },
+        {
+          id: 'blitz-dogso-factual-downgrade',
+          label: 'FACTUAL OVERTURN: PENALTY + YELLOW CARD',
+          sublabel: 'Downgrade Red Card directly from Stockley Park VOR without sending referee to monitor.',
+          actionType: 'FACTUAL_OVERTURN',
+          lawReference: 'VAR Protocol — Disciplinary Red Card Downgrades Require OFR',
+        },
+      ]
+    : [
+        {
+          id: 'blitz-dogso-ofr-upgrade',
+          label: 'RECOMMEND OFR: PENALTY + UPGRADE TO RED CARD (DOGSO)',
+          sublabel: `Breakaway striker pulled/shoved from behind at X=${contactX.toFixed(1)}m with no attempt to play the ball — Double Jeopardy does not protect.`,
+          actionType: 'RECOMMEND_OFR',
+          lawReference: 'IFAB Law 12.3 — DOGSO Holding/Pushing (No Genuine Attempt)',
+        },
+        {
+          id: 'blitz-dogso-confirm-yellow',
+          label: 'CONFIRM ON-FIELD: PENALTY + YELLOW CARD',
+          sublabel: 'Confirm Yellow Card — judge defender made a genuine attempt to play the ball.',
+          actionType: 'CONFIRM_ON_FIELD',
+          lawReference: 'IFAB Law 12.3 — Double Jeopardy Caution Confirmed',
+        },
+        {
+          id: 'blitz-dogso-factual-upgrade',
+          label: 'FACTUAL OVERTURN: PENALTY + RED CARD (DOGSO)',
+          sublabel: 'Upgrade Yellow to straight Red Card directly from VOR without referee monitor review.',
+          actionType: 'FACTUAL_OVERTURN',
+          lawReference: 'VAR Protocol — Disciplinary Red Card Upgrades Require OFR',
+        },
+      ];
+
+  const correctId = isGenuineAttempt ? 'blitz-dogso-ofr-downgrade' : 'blitz-dogso-ofr-upgrade';
+
+  return {
+    id: `blitz-dogso-${seed}`,
+    index: 100 + (seed % 900),
+    title: `BLITZ · ${home.code} vs ${away.code} DOGSO Audit`,
+    subtitle: isGenuineAttempt
+      ? `Breakaway box foul (~${missCm} cm genuine lunge) — audit Double Jeopardy Red Card`
+      : 'Breakaway shirt pull / off-ball shove inside box — audit Double Jeopardy exception',
+    category: 'dogso',
+    difficulty: 'CONTROVERSIAL',
+    competition: 'VAR Blitz · Premier League',
+    stadium: home.stadium,
+    minute,
+    homeTeam: { name: home.name, code: home.code, score: scoreH, kit: home.kit },
+    awayTeam: { name: away.name, code: away.code, score: scoreA, kit: away.kit },
+    weather,
+    isProcedural: true,
+    blitzSeed: seed,
+    durationSec: 4.0,
+    fps: PITCH.FPS,
+    defaultFrame: contactFrame,
+    onFieldCall: isGenuineAttempt
+      ? {
+          decision: 'PENALTY + RED CARD (DOGSO)',
+          detail: `Referee awarded penalty and showed straight Red Card to ${away.cb.name} on breakaway.`,
+          flagStatus: 'NO FLAG',
+        }
+      : {
+          decision: 'PENALTY + YELLOW CARD',
+          detail: `Referee pointed to spot and cautioned ${away.cb.name} with Yellow Card on breakaway.`,
+          flagStatus: 'NO FLAG',
+        },
+    commsTranscript: [
+      {
+        tLabel: '00:02',
+        speaker: 'REF',
+        text: isGenuineAttempt
+          ? 'Clear breakaway inside the box — penalty and Red Card!'
+          : 'Penalty awarded — showing Yellow Card for the challenge in the box.',
+      },
+      {
+        tLabel: '00:07',
+        speaker: 'RO',
+        text: `Rolling 1.0x real-time first, then isolating Frame ${contactFrame} on Cam 4 Low Reverse and Cam 6 Spider.`,
+      },
+      {
+        tLabel: '00:14',
+        speaker: 'VAR',
+        text: isGenuineAttempt
+          ? `No holding! ${away.cb.name} lunges low toward the ball (~${missCm} cm short). Recommending OFR to downgrade Red to Yellow under Law 12.3.`
+          : `Zero play on the ball! ${away.cb.name} pulls/shoves ${home.st.name} upper body from behind. Recommending OFR to upgrade Yellow to Red Card!`,
+      },
+    ],
+    toolsEnabled: {
+      offsideLines: false,
+      boxLineLaser: true,
+      goalBylineLaser: false,
+      saotSkeleton: false,
+      contactMarker: true,
+      gltReplay: false,
+    },
+    lineOverlayType: '18_yard',
+    focusCenter: [contactX, 0.45, contactZ],
+    actors,
+    ballKeyframes,
+    cameras,
+    rulingOptions,
+    timelineEvents: [
+      {
+        frame: Math.round(touchTime * 50),
+        type: 'kick',
+        label: `Breakaway Touch (${home.st.name})`,
+        pos: [round2(contactX - 2.1), 0.11, round2(contactZ + 0.14)],
+        intensity: 0.8,
+        sound: 'kick',
+        fx: 'turf_divot',
+      },
+      {
+        frame: contactFrame,
+        type: isGenuineAttempt ? 'tackle' : 'impact',
+        label: isGenuineAttempt
+          ? `Genuine Lunge (~${missCm} cm From Ball)`
+          : 'Upper-Body Pull / Shove (No Ball Attempt)',
+        pos: [contactX, isGenuineAttempt ? 0.18 : 1.05, contactZ],
+        intensity: 0.98,
+        sound: 'slide',
+        fx: 'shock_ring',
+      },
+      {
+        frame: Math.min(198, contactFrame + 34),
+        type: 'whistle',
+        label: 'Referee Whistle & Card',
+        pos: [37.5, 0.1, round2(contactZ + 3.3)],
+        intensity: 0.82,
+        sound: 'whistle',
+      },
+    ],
+    groundTruth: {
+      correctRulingId: correctId,
+      preferredActionType: 'RECOMMEND_OFR',
+      summaryTitle: isGenuineAttempt
+        ? 'PENALTY STANDS — DOWNGRADE TO YELLOW (DOUBLE JEOPARDY)'
+        : 'PENALTY + UPGRADE TO RED CARD (DOGSO)',
+      technicalExplanation: isGenuineAttempt
+        ? `At Frame ${contactFrame} inside the penalty area (X=${contactX.toFixed(1)}m), 1.0x speed and Cam 4/6 prove ${away.cb.name} makes a genuine low lunge toward the ball (~${missCm} cm short) without holding or pushing. Under IFAB Law 12.3 Double Jeopardy, penalty stands and Red Card downgrades to Yellow via OFR.`
+        : `At Frame ${contactFrame} inside the penalty area (X=${contactX.toFixed(1)}m), 1.0x speed and Cam 4/6 show ${away.cb.name} grabbing/shoving ${home.st.name} from behind with zero attempt to play the ball (~0.95m away). Under IFAB Law 12.3, holding/pushing without a genuine attempt remains a straight Red Card via OFR.`,
+      lawArticle: 'IFAB Law 12.3 (DOGSO & Double Jeopardy)',
+      contactFrame,
+      keyCameraIds: ['cam4_low_reverse', 'cam5_touchline', 'cam6_spider'],
+      needsRealTimeCheck: true,
+      spatialTruth: {
+        label: 'Law 12.3 DOGSO Audit',
+        measuredValue: isGenuineAttempt
+          ? `Genuine Lunge (~${missCm} cm Short) · Downgrade to Yellow`
+          : 'Upper-Body Pull / Shove · Upgrade to Red Card',
+        detail: isGenuineAttempt
+          ? `Low tackle aimed cleanly along ball path inside box at Frame ${contactFrame}.`
+          : `Arms extended onto attacker shoulder/shirt with no lower-body challenge at Frame ${contactFrame}.`,
+        focusPoint: [contactX, isGenuineAttempt ? 0.22 : 1.05, contactZ],
+      },
+    },
+    fanReactions: {
+      ifCorrect: {
+        homeSentiment: isGenuineAttempt ? 64 : 93,
+        awaySentiment: isGenuineAttempt ? 85 : 14,
+        neutralSentiment: 89,
+        headline: isGenuineAttempt
+          ? 'LAW 12.3 DOUBLE JEOPARDY: RED DOWNGRADED TO YELLOW AFTER OFR!'
+          : 'NO GENUINE ATTEMPT: VAR UPGRADES CYNICAL DOGSO FOUL TO RED!',
+        punditVerdict: isGenuineAttempt
+          ? 'Smart OFR intervention. Genuine lunge for the ball inside the box is protected by Double Jeopardy.'
+          : 'Textbooks are clear: shirt pulls and shoves on a breakaway get zero Double Jeopardy protection.',
+        posts: [
+          {
+            handle: '@RefWatchWeekly',
+            displayName: 'Ref Watch Weekly',
+            badge: 'pundit',
+            verified: true,
+            text: isGenuineAttempt
+              ? `Low lunge toward the ball inside the box = Yellow Card under Law 12.3. Spot-on OFR.`
+              : `No attempt to play the ball at all — cynical pull/shove inside the box MUST be Red via OFR.`,
+            likes: '16.8K',
+            reposts: '3.1K',
+            timeAgo: 'Just now',
+          },
+        ],
+      },
+      ifWrong: {
+        homeSentiment: isGenuineAttempt ? 84 : 8,
+        awaySentiment: isGenuineAttempt ? 7 : 86,
+        neutralSentiment: 11,
+        headline: isGenuineAttempt
+          ? 'DOUBLE JEOPARDY BLUNDER: GENUINE TACKLE LEFT AS RED CARD!'
+          : 'CYNICAL DOGSO HOLD ESCAPES RED CARD!',
+        punditVerdict: 'Check both 1.0x speed and Cam 4/6 body mechanics, and always use OFR for disciplinary Red Card changes.',
+        posts: [
+          {
+            handle: '@RefWatchWeekly',
+            displayName: 'Ref Watch Weekly',
+            badge: 'pundit',
+            verified: true,
+            text: `IFAB Law 12.3 draws a sharp line between genuine foot lunges and upper-body holds — and disciplinary changes require OFR!`,
+            likes: '23.4K',
+            reposts: '5.1K',
+            timeAgo: 'Just now',
+          },
+        ],
+      },
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Template 7: Procedural Penalty Procedure (Keeper Off Line + Encroachment vs Clean Save)
+// ---------------------------------------------------------------------------
+
+function buildPenaltyProcedureBlitz(
+  seed: number,
+  home: ClubPreset,
+  away: ClubPreset,
+  weather: WeatherCondition,
+  refName: string,
+  rng: () => number
+): VarIncident {
+  const randInt = (min: number, max: number) => Math.floor(min + rng() * (max - min + 1));
+
+  const isViolation = rng() < 0.5;
+  const kickFrame = randInt(58, 72);
+  const kickTime = kickFrame / 50;
+  const saveTime = round2(kickTime + 0.32);
+  const clearTime = round2(saveTime + 0.52);
+
+  const diveSide = rng() < 0.5 ? 1 : -1;
+  const diveZ = diveSide * 1.68;
+  const divePreset = diveSide > 0 ? 'diveLeft' : 'diveRight';
+
+  const keeperJumpCm = isViolation ? randInt(16, 30) : 0;
+  const encroachCm = isViolation ? randInt(48, 92) : 0;
+  const gkPosAtKickX = isViolation ? round3(52.5 - keeperJumpCm / 100) : 52.5;
+  const cbPosAtKickX = isViolation ? round3(36.0 + encroachCm / 100) : 35.52;
+  const cbPosAtKickZ = isViolation ? 4.8 * diveSide : 7.85 * diveSide;
+
+  const minute = `${randInt(28, 90)}'`;
+  const scoreH = randInt(0, 2);
+  const scoreA = randInt(0, 2);
+
+  const actors: ActorConfig[] = [
+    {
+      id: `blitz-pp-taker-${seed}`,
+      name: home.st.name,
+      number: home.st.number,
+      role: 'attacker',
+      team: 'home',
+      skinTone: home.st.skinTone,
+      hairColor: home.st.hairColor,
+      hairStyle: home.st.hairStyle,
+      bootColor: home.st.bootColor,
+      isCaptain: home.st.isCaptain,
+      isKeySubject: true,
+      keyframes: [
+        { t: 0.0, pos: [37.4, 0, -0.9], yaw: 0.22, preset: 'jog', stridePhase: 0 },
+        { t: round2(kickTime - 0.44), pos: [39.9, 0, -0.35], yaw: 0.16, preset: 'sprint', stridePhase: 5 },
+        { t: round2(kickTime - 0.12), pos: [41.05, 0, -0.14], yaw: 0.1, preset: 'kickWindup' },
+        { t: kickTime, pos: [41.32, 0, -0.08], yaw: 0.08, preset: 'kickStrike' },
+        { t: round2(kickTime + 0.3), pos: [42.1, 0, 0.05], yaw: 0.05, preset: 'kickFollow' },
+        { t: 4.0, pos: [44.2, 0, 0.6], yaw: 0.1, preset: isViolation ? 'armOut' : 'idle' },
+      ],
+    },
+    {
+      id: `blitz-pp-gk-${seed}`,
+      name: away.gk.name,
+      number: away.gk.number,
+      role: 'goalkeeper',
+      team: 'away',
+      skinTone: away.gk.skinTone,
+      hairColor: away.gk.hairColor,
+      hairStyle: away.gk.hairStyle,
+      bootColor: away.gk.bootColor,
+      glovesColor: away.gk.glovesColor,
+      isKeySubject: true,
+      keyframes: [
+        { t: 0.0, pos: [52.5, 0, 0.0], yaw: Math.PI, preset: 'shield' },
+        { t: round2(kickTime - 0.24), pos: [isViolation ? 52.45 : 52.5, 0, 0.02], yaw: Math.PI, preset: 'shield' },
+        { t: kickTime, pos: [gkPosAtKickX, isViolation ? 0.04 : 0, 0.1 * diveSide], yaw: Math.PI, preset: 'shield' },
+        { t: saveTime, pos: [round2(gkPosAtKickX - 0.25), 0.16, round2(diveZ * 0.85)], yaw: Math.PI, preset: divePreset, hipsDrop: 0.56 },
+        { t: round2(saveTime + 0.52), pos: [51.75, 0, round2(diveZ * 1.08)], yaw: 2.8, preset: 'fall', hipsDrop: 0.7 },
+        { t: 4.0, pos: [51.3, 0, round2(diveZ * 0.7)], yaw: 3.0, preset: 'idle' },
+      ],
+    },
+    {
+      id: `blitz-pp-cb-${seed}`,
+      name: away.cb.name,
+      number: away.cb.number,
+      role: 'defender',
+      team: 'away',
+      skinTone: away.cb.skinTone,
+      hairColor: away.cb.hairColor,
+      hairStyle: away.cb.hairStyle,
+      bootColor: away.cb.bootColor,
+      isCaptain: away.cb.isCaptain,
+      isKeySubject: true,
+      keyframes: [
+        { t: 0.0, pos: [35.4, 0, round2(cbPosAtKickZ + 0.4 * diveSide)], yaw: 0.12 * diveSide, preset: 'idle' },
+        { t: round2(kickTime - 0.34), pos: [isViolation ? 35.95 : 35.5, 0, round2(cbPosAtKickZ + 0.2 * diveSide)], yaw: 0.12 * diveSide, preset: isViolation ? 'sprint' : 'idle', stridePhase: 2.0 },
+        { t: kickTime, pos: [cbPosAtKickX, 0, cbPosAtKickZ], yaw: 0.12 * diveSide, preset: isViolation ? 'sprint' : 'jog', stridePhase: isViolation ? 5.5 : 1.0 },
+        { t: round2(clearTime - 0.12), pos: [45.2, 0, round2(diveZ * 1.25)], yaw: -0.15 * diveSide, preset: 'kickWindup' },
+        { t: clearTime, pos: [45.8, 0, round2(diveZ * 1.18)], yaw: -0.25 * diveSide, preset: 'kickStrike' },
+        { t: 4.0, pos: [46.4, 0, round2(diveZ * 0.9)], yaw: -2.6, preset: 'idle' },
+      ],
+    },
+    {
+      id: `blitz-pp-fb-${seed}`,
+      name: away.fb.name,
+      number: away.fb.number,
+      role: 'defender',
+      team: 'away',
+      skinTone: away.fb.skinTone,
+      hairColor: away.fb.hairColor,
+      hairStyle: away.fb.hairStyle,
+      bootColor: away.fb.bootColor,
+      keyframes: [
+        { t: 0.0, pos: [35.4, 0, round2(-7.8 * diveSide)], yaw: -0.1 * diveSide, preset: 'idle' },
+        { t: kickTime, pos: [35.56, 0, round2(-7.75 * diveSide)], yaw: -0.1 * diveSide, preset: 'idle' },
+        { t: clearTime, pos: [41.2, 0, round2(-4.5 * diveSide)], yaw: -0.2 * diveSide, preset: 'sprint', stridePhase: 7.5 },
+        { t: 4.0, pos: [43.5, 0, round2(-3.2 * diveSide)], yaw: 0.0, preset: 'idle' },
+      ],
+    },
+    {
+      id: `blitz-pp-ar-${seed}`,
+      name: 'AR1 Goal-Line Official',
+      number: 0,
+      role: 'assistant',
+      team: 'official',
+      skinTone: '#ecc4a5',
+      hairColor: '#27272a',
+      hairStyle: 'short',
+      bootColor: '#111111',
+      keyframes: [
+        { t: 0.0, pos: [52.5, 0, 34.4], yaw: -1.57, preset: 'idle' },
+        { t: kickTime, pos: [52.5, 0, 34.4], yaw: -1.57, preset: 'idle' },
+        { t: 4.0, pos: [52.5, 0, 34.4], yaw: -1.57, preset: 'idle' },
+      ],
+    },
+    {
+      id: `blitz-pp-ref-${seed}`,
+      name: refName,
+      number: 99,
+      role: 'referee',
+      team: 'official',
+      skinTone: '#e8c1a3',
+      hairColor: '#52525b',
+      hairStyle: 'buzz',
+      bootColor: '#111827',
+      keyframes: [
+        { t: 0.0, pos: [38.2, 0, -10.4], yaw: 1.35, preset: 'idle' },
+        { t: kickTime, pos: [38.3, 0, -10.2], yaw: 1.25, preset: 'idle' },
+        { t: round2(clearTime + 0.18), pos: [41.5, 0, -7.8], yaw: 1.1, preset: 'refWavePlayOn' },
+        { t: 4.0, pos: [42.2, 0, -6.5], yaw: 1.2, preset: 'refRun', stridePhase: 5 },
+      ],
+    },
+  ];
+
+  const ballKeyframes: BallKeyframe[] = [
+    { t: 0.0, pos: [41.5, 0.11, 0.0], spinAxis: [0, 0, 1], spinRate: 0 },
+    { t: kickTime, pos: [41.5, 0.11, 0.0], spinAxis: [0, 1, 0], spinRate: 22 },
+    { t: saveTime, pos: [51.9, 0.32, diveZ], spinAxis: [1, 0, 0], spinRate: 18 },
+    { t: clearTime, pos: [46.0, 0.14, round2(diveZ * 1.15)], spinAxis: [0, 0, 1], spinRate: 16 },
+    { t: round2(clearTime + 0.8), pos: [35.2, 1.65, round2(diveZ * 3.8)], spinAxis: [0, 1, 0], spinRate: 10 },
+    { t: 4.0, pos: [28.0, 0.11, round2(diveZ * 5.2)], spinAxis: [0, 0, 1], spinRate: 2 },
+  ];
+
+  const cameras: CameraPreset[] = [
+    {
+      id: 'cam1_wide',
+      code: 'CAM 01',
+      name: 'Broadcast Main Gantry',
+      shortLabel: 'Wide TV',
+      fov: 38,
+      basePos: [30.0, 16.0, 32.0],
+      targetPos: [44.5, 0.8, 0.0],
+      followBall: 0.3,
+      lensType: '24mm Broadcast Zoom',
+    },
+    {
+      id: 'cam2_offside',
+      code: 'CAM 02',
+      name: '18-Yard Encroachment Rail',
+      shortLabel: '18-Yd Rail',
+      fov: 22,
+      basePos: [36.0, 3.2, 24.0],
+      targetPos: [36.2, 0.7, cbPosAtKickZ * 0.5],
+      followBall: 0,
+      lensType: '135mm Boundary Rail',
+      recommended: true,
+    },
+    {
+      id: 'cam3_behind_goal',
+      code: 'CAM 03',
+      name: 'Behind Goal Net Cam',
+      shortLabel: 'Behind Goal',
+      fov: 36,
+      basePos: [56.5, 2.4, 0.0],
+      targetPos: [44.0, 0.9, 0.0],
+      followBall: 0.15,
+      lensType: '35mm Goal Net Cam',
+    },
+    {
+      id: 'cam4_low_reverse',
+      code: 'CAM 04',
+      name: 'Low Reverse Penalty Spot',
+      shortLabel: 'Low Reverse',
+      fov: 28,
+      basePos: [47.5, 1.35, -14.0],
+      targetPos: [47.5, 0.55, 0.2],
+      followBall: 0.1,
+      lensType: '85mm Reverse Pitchside',
+    },
+    {
+      id: 'cam5_touchline',
+      code: 'CAM 05',
+      name: 'Touchline Steadicam',
+      shortLabel: 'Touchline',
+      fov: 26,
+      basePos: [44.0, 1.8, 22.5],
+      targetPos: [47.0, 0.6, 0.5],
+      followBall: 0.2,
+      handheldSway: 0.06,
+      lensType: '70mm Steadicam',
+    },
+    {
+      id: 'cam6_spider',
+      code: 'CAM 06',
+      name: 'Spider Overhead Penalty Area',
+      shortLabel: 'Spider Cam',
+      fov: 42,
+      basePos: [44.0, 18.0, 0.0],
+      targetPos: [44.0, 0.4, 0.0],
+      followBall: 0,
+      lensType: '20mm Overhead Rig',
+    },
+    {
+      id: 'cam7_line_rail',
+      code: 'CAM 07',
+      name: 'Goal-Line Fixed Rail (X=52.50)',
+      shortLabel: 'Goal Rail',
+      fov: 18,
+      basePos: [52.5, 1.6, 18.0],
+      targetPos: [52.5, 0.4, 0.0],
+      followBall: 0,
+      lensType: '180mm Goal-Line Rail',
+      recommended: true,
+    },
+  ];
+
+  const correctId = isViolation ? 'blitz-penproc-retake' : 'blitz-penproc-confirm-save';
+  const preferredActionType = isViolation ? 'FACTUAL_OVERTURN' : 'CONFIRM_ON_FIELD';
+
+  const rulingOptions: RulingOption[] = [
+    {
+      id: 'blitz-penproc-retake',
+      label: 'FACTUAL OVERTURN: PENALTY RETAKE',
+      sublabel: isViolation
+        ? `At kick Frame ${kickFrame}, keeper jumped ${keeperJumpCm} cm off X=52.50m AND #${away.cb.number} encroached ${encroachCm} cm inside X=36.00m.`
+        : 'Order penalty retake for goalkeeper off goal line or box encroachment.',
+      actionType: 'FACTUAL_OVERTURN',
+      lawReference: 'IFAB Law 14.1 & 14.2 — Goalkeeper Position & Encroachment (Factual)',
+    },
+    {
+      id: 'blitz-penproc-confirm-save',
+      label: 'CONFIRM ON-FIELD: SAVE STANDS',
+      sublabel: !isViolation
+        ? `At kick Frame ${kickFrame}, keeper held X=52.50m line contact and all defenders stayed behind X=36.00m & penalty arc.`
+        : 'Uphold penalty save and clearance — judge keeper and defenders compliant.',
+      actionType: 'CONFIRM_ON_FIELD',
+      lawReference: 'IFAB Law 14.1 — Compliant Penalty Kick Procedure',
+    },
+    {
+      id: 'blitz-penproc-ofr-trap',
+      label: 'RECOMMEND OFR: MONITOR CHECK FOR PENALTY PROCEDURE',
+      sublabel: 'Send referee to pitchside monitor to review goalkeeper line position and box encroachment.',
+      actionType: 'RECOMMEND_OFR',
+      lawReference: 'VAR Protocol — Factual Law 14 Procedure Bypasses OFR',
+    },
+  ];
+
+  return {
+    id: `blitz-penalty_procedure-${seed}`,
+    index: 100 + (seed % 900),
+    title: `BLITZ · ${home.code} vs ${away.code} Law 14 Penalty Audit`,
+    subtitle: isViolation
+      ? `Spot-kick saved — audit keeper ${keeperJumpCm} cm off line & ${encroachCm} cm box encroachment`
+      : 'Spot-kick saved and cleared — verify keeper line stance & 18-yard discipline',
+    category: 'penalty_procedure',
+    difficulty: 'TIGHT',
+    competition: 'VAR Blitz · Premier League',
+    stadium: home.stadium,
+    minute,
+    homeTeam: { name: home.name, code: home.code, score: scoreH, kit: home.kit },
+    awayTeam: { name: away.name, code: away.code, score: scoreA, kit: away.kit },
+    weather,
+    isProcedural: true,
+    blitzSeed: seed,
+    durationSec: 4.0,
+    fps: PITCH.FPS,
+    defaultFrame: kickFrame,
+    onFieldCall: {
+      decision: 'PENALTY SAVED — PLAY ON',
+      detail: `${away.gk.name} parried the penalty and ${away.cb.name} cleared the rebound; referee waved play on.`,
+      flagStatus: 'NO FLAG',
+    },
+    commsTranscript: [
+      { tLabel: '00:02', speaker: 'REF', text: 'Great save, rebound cleared — play on!' },
+      { tLabel: '00:07', speaker: 'RO', text: `Syncing Cam 7 Goal-Line Rail and Cam 2 18-Yard Rail to kick-point Frame ${kickFrame}.` },
+      {
+        tLabel: '00:14',
+        speaker: 'VAR',
+        text: isViolation
+          ? `Factual Law 14 breach! ${away.gk.name} is ${keeperJumpCm} cm off X=52.50m AND ${away.cb.name} encroached ${encroachCm} cm inside box. Ordering Penalty Retake!`
+          : `All clear at Frame ${kickFrame}: ${away.gk.name} held X=52.50m and all defenders stayed behind 18-yard line & penalty arc. Save stands!`,
+      },
+    ],
+    toolsEnabled: {
+      offsideLines: false,
+      boxLineLaser: true,
+      goalBylineLaser: true,
+      saotSkeleton: false,
+      contactMarker: true,
+      gltReplay: false,
+    },
+    lineOverlayType: 'goal_line',
+    focusCenter: [gkPosAtKickX, 0.45, 0.0],
+    actors,
+    ballKeyframes,
+    cameras,
+    rulingOptions,
+    timelineEvents: [
+      {
+        frame: kickFrame,
+        type: 'kick',
+        label: isViolation
+          ? `Kick Strike · Keeper -${keeperJumpCm}cm & #${away.cb.number} +${encroachCm}cm`
+          : 'Penalty Kick Strike (Law 14 Compliant)',
+        pos: [41.5, 0.11, 0.0],
+        intensity: 1.0,
+        sound: 'kick',
+        fx: 'chalk_dust',
+      },
+      {
+        frame: Math.round(saveTime * 50),
+        type: 'impact',
+        label: `Keeper Save (${away.gk.name})`,
+        pos: [51.9, 0.32, diveZ],
+        intensity: 0.92,
+        sound: 'chime',
+        fx: 'shock_ring',
+      },
+      {
+        frame: Math.round(clearTime * 50),
+        type: 'kick',
+        label: `Rebound Cleared (${away.cb.name})`,
+        pos: [46.0, 0.14, round2(diveZ * 1.15)],
+        intensity: 0.85,
+        sound: 'kick',
+        fx: weather === 'drizzle' ? 'water_spray' : 'turf_divot',
+      },
+    ],
+    groundTruth: {
+      correctRulingId: correctId,
+      preferredActionType,
+      summaryTitle: isViolation
+        ? `PENALTY RETAKE (KEEPER -${keeperJumpCm} CM & ENCROACHMENT +${encroachCm} CM)`
+        : 'CONFIRM: SAVE STANDS (LAWFUL PROCEDURE)',
+      technicalExplanation: isViolation
+        ? `At kick-point Frame ${kickFrame} (t=${kickTime.toFixed(2)}s), Cam 7 shows ${away.gk.name} jumped ${keeperJumpCm} cm forward off X=52.50m (to X=${gkPosAtKickX.toFixed(2)}m) before saving the kick, AND Cam 2 shows ${away.cb.name} ${encroachCm} cm inside the box (X=${cbPosAtKickX.toFixed(2)}m) before clearing the rebound. Factual Law 14 overturn orders a Penalty Retake without OFR.`
+        : `At kick-point Frame ${kickFrame} (t=${kickTime.toFixed(2)}s), Cam 7 confirms ${away.gk.name} held goal-line contact on X=52.50m until the ball was struck, and Cam 2 confirms all defenders remained outside X=36.00m and the 9.15m arc. Save stands.`,
+      lawArticle: 'IFAB Law 14.1 & 14.2 (Penalty Kick Procedure)',
+      kickFrame,
+      contactFrame: kickFrame,
+      keyCameraIds: ['cam7_line_rail', 'cam2_offside'],
+      needsRealTimeCheck: false,
+      spatialTruth: {
+        label: 'Law 14 Kick-Point Audit',
+        measuredValue: isViolation
+          ? `Keeper -${keeperJumpCm} cm Off Line · Defender +${encroachCm} cm Inside Box`
+          : 'Keeper On Line (X=52.50m) · Defenders Behind Box',
+        detail: isViolation
+          ? `At Frame ${kickFrame}, keeper X=${gkPosAtKickX.toFixed(2)}m and defender X=${cbPosAtKickX.toFixed(2)}m.`
+          : `At Frame ${kickFrame}, keeper X=52.50m and nearest defender X=35.52m (legal).`,
+        focusPoint: [gkPosAtKickX, 0.2, 0.08],
+      },
+    },
+    fanReactions: {
+      ifCorrect: {
+        homeSentiment: isViolation ? 94 : 26,
+        awaySentiment: isViolation ? 14 : 92,
+        neutralSentiment: 89,
+        headline: isViolation
+          ? `LAW 14 RETAKE ORDERED! KEEPER ${keeperJumpCm} CM OFF LINE & BOX ENCROACHMENT!`
+          : 'CLEAN SAVE CONFIRMED! KEEPER ON LINE & ZERO ENCROACHMENT!',
+        punditVerdict: isViolation
+          ? `Synchronizing kick-point Frame ${kickFrame} on Cam 7 and Cam 2 exposed both the keeper jump and early defender entry.`
+          : `Cam 7 and Cam 2 verify textbook Law 14 compliance at Frame ${kickFrame}. Spot-kick save legitimately stands.`,
+        posts: [
+          {
+            handle: '@PGMOL_KMI',
+            displayName: 'PGMOL Match Centre',
+            badge: 'pgmol',
+            verified: true,
+            text: isViolation
+              ? `${minute} ${home.code} ${scoreH}-${scoreA} ${away.code}: Factual Law 14 retake ordered (keeper off line + defender encroachment at Frame ${kickFrame}).`
+              : `${minute} ${home.code} ${scoreH}-${scoreA} ${away.code}: Penalty save confirmed compliant under Law 14 at Frame ${kickFrame}.`,
+            likes: '9.8K',
+            reposts: '1.9K',
+            timeAgo: 'Just now',
+          },
+        ],
+      },
+      ifWrong: {
+        homeSentiment: isViolation ? 5 : 88,
+        awaySentiment: isViolation ? 89 : 7,
+        neutralSentiment: 10,
+        headline: isViolation
+          ? 'HOW WAS THAT RETAKE MISSED?! KEEPER OFF LINE & ENCROACHER CLEARED IT!'
+          : 'UNJUST RETAKE ORDERED ON A COMPLETELY LEGAL SAVE!',
+        punditVerdict: `Sync kick-point Frame ${kickFrame} across Cam 7 Goal-Line Rail and Cam 2 18-Yard Rail before deciding Law 14 procedure (factual, no OFR).`,
+        posts: [
+          {
+            handle: '@RefWatchWeekly',
+            displayName: 'Ref Watch Weekly',
+            badge: 'pundit',
+            verified: true,
+            text: `Check Frame ${kickFrame} on BOTH Cam 7 (goal line) and Cam 2 (18-yard line) — Law 14 is strictly factual!`,
+            likes: '20.6K',
+            reposts: '4.5K',
+            timeAgo: 'Just now',
+          },
+        ],
+      },
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Public Entry Point
 // ---------------------------------------------------------------------------
 
@@ -2473,10 +3864,13 @@ export function generateProceduralIncident(
   let category: VarCategory;
   if (categoryFilter === 'mixed') {
     const roll = rng();
-    if (roll < 0.25) category = 'offside';
-    else if (roll < 0.5) category = 'penalty';
-    else if (roll < 0.75) category = 'goal_line';
-    else category = rng() < 0.5 ? 'red_card' : 'handball';
+    if (roll < 0.16) category = 'offside';
+    else if (roll < 0.30) category = 'penalty';
+    else if (roll < 0.50) category = 'goal_line';
+    else if (roll < 0.64) category = 'red_card';
+    else if (roll < 0.78) category = 'handball';
+    else if (roll < 0.89) category = 'dogso';
+    else category = 'penalty_procedure';
   } else {
     category = categoryFilter;
   }
@@ -2487,10 +3881,16 @@ export function generateProceduralIncident(
     case 'penalty':
       return buildBoxEdgeBlitz(seed, home, away, weather, refName, rng);
     case 'goal_line':
-      return buildBylineBlitz(seed, home, away, weather, refName, rng);
+      return rng() < 0.5
+        ? buildGltBlitz(seed, home, away, weather, refName, rng)
+        : buildBylineBlitz(seed, home, away, weather, refName, rng);
     case 'red_card':
       return buildTackleIntensityBlitz(seed, home, away, weather, refName, rng);
     case 'handball':
       return buildHandballBlitz(seed, home, away, weather, refName, rng);
+    case 'dogso':
+      return buildDogsoBlitz(seed, home, away, weather, refName, rng);
+    case 'penalty_procedure':
+      return buildPenaltyProcedureBlitz(seed, home, away, weather, refName, rng);
   }
 }

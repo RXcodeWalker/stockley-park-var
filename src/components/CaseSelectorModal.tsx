@@ -4,7 +4,9 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Eye,
   Flame,
+  GraduationCap,
   Layers,
   Play,
   Radio,
@@ -14,7 +16,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { BlitzCategoryFilter, CaseSelectorModalProps } from '../types/ui';
-import { EvaluatedVerdict, VarCategory, VarIncident } from '../types/var';
+import { EvaluatedVerdict } from '../types/var';
+import {
+  formatCategoryBadge,
+  getCareerSummary,
+  getGradeBadgeClasses,
+} from './varUiHelpers';
 
 const BLITZ_CATEGORIES: {
   filter: BlitzCategoryFilter;
@@ -57,42 +64,21 @@ const BLITZ_CATEGORIES: {
     classes:
       'bg-emerald-500/15 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30',
   },
+  {
+    filter: 'dogso',
+    label: 'DOGSO',
+    classes:
+      'bg-fuchsia-500/15 border-fuchsia-400/50 text-fuchsia-200 hover:bg-fuchsia-500/30',
+  },
+  {
+    filter: 'penalty_procedure',
+    label: 'PEN PROC',
+    classes:
+      'bg-indigo-500/15 border-indigo-400/50 text-indigo-200 hover:bg-indigo-500/30',
+  },
 ];
 
-function formatCategoryChip(category: VarCategory): {
-  label: string;
-  classes: string;
-} {
-  switch (category) {
-    case 'offside':
-      return {
-        label: 'OFFSIDE',
-        classes: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40',
-      };
-    case 'penalty':
-      return {
-        label: 'PENALTY',
-        classes: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
-      };
-    case 'handball':
-      return {
-        label: 'HANDBALL',
-        classes: 'bg-orange-500/15 text-orange-300 border-orange-500/40',
-      };
-    case 'red_card':
-      return {
-        label: 'RED CARD',
-        classes: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
-      };
-    case 'goal_line':
-      return {
-        label: 'BYLINE',
-        classes: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
-      };
-  }
-}
-
-function getDifficultyBadge(difficulty: VarIncident['difficulty']): string {
+function getDifficultyBadge(difficulty: 'STANDARD' | 'TIGHT' | 'CONTROVERSIAL'): string {
   switch (difficulty) {
     case 'STANDARD':
       return 'bg-slate-700/50 text-slate-300 border-slate-500/40';
@@ -101,54 +87,6 @@ function getDifficultyBadge(difficulty: VarIncident['difficulty']): string {
     case 'CONTROVERSIAL':
       return 'bg-rose-500/15 text-rose-300 border-rose-400/45';
   }
-}
-
-function getGradeBadgeClasses(grade: EvaluatedVerdict['kmiGrade']): string {
-  switch (grade) {
-    case 'A+':
-    case 'A':
-      return 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50';
-    case 'B':
-      return 'bg-cyan-500/20 text-cyan-300 border-cyan-400/50';
-    case 'C':
-      return 'bg-amber-500/20 text-amber-300 border-amber-400/50';
-    case 'F':
-      return 'bg-rose-500/20 text-rose-300 border-rose-500/50';
-  }
-}
-
-function getCareerRank(
-  completedCount: number,
-  accuracyPct: number | null
-): { label: string; classes: string } {
-  if (completedCount === 0 || accuracyPct === null) {
-    return {
-      label: 'TRAINEE',
-      classes: 'bg-slate-800 text-slate-300 border-slate-600/60',
-    };
-  }
-  if (completedCount >= 4 && accuracyPct >= 90) {
-    return {
-      label: 'WORLD CUP CHIEF VAR',
-      classes: 'bg-amber-500/20 text-amber-300 border-amber-400/60',
-    };
-  }
-  if (completedCount >= 2 && accuracyPct >= 75) {
-    return {
-      label: 'ELITE UEFA VAR',
-      classes: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60',
-    };
-  }
-  if (accuracyPct >= 50) {
-    return {
-      label: 'PREMIER LEAGUE VAR',
-      classes: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/60',
-    };
-  }
-  return {
-    label: 'TRAINEE',
-    classes: 'bg-rose-500/20 text-rose-300 border-rose-500/50',
-  };
 }
 
 function extractCheckSeconds(verdict: EvaluatedVerdict): number | null {
@@ -167,10 +105,13 @@ function extractCheckSeconds(verdict: EvaluatedVerdict): number | null {
 
 export const CaseSelectorModal: React.FC<CaseSelectorModalProps> = ({
   incidents,
+  liveWatchSequences,
   currentIncidentId,
   career,
   onSelectIncident,
   onStartBlitz,
+  onStartLiveWatch,
+  onOpenAcademy,
   onOpenMatchdaySummary,
   onClose,
 }) => {
@@ -183,10 +124,7 @@ export const CaseSelectorModal: React.FC<CaseSelectorModalProps> = ({
   }, [onClose]);
 
   const results = Object.values(career.resultsById);
-  const completedCount = results.length;
-  const correctCount = results.filter((r) => r.isDecisionCorrect).length;
-  const accuracyPct =
-    completedCount > 0 ? Math.round((correctCount / completedCount) * 100) : null;
+  const { curatedCompleted, accuracyPct, rank } = getCareerSummary(career);
 
   const checkTimes = results
     .map(extractCheckSeconds)
@@ -196,13 +134,18 @@ export const CaseSelectorModal: React.FC<CaseSelectorModalProps> = ({
       ? Math.round(checkTimes.reduce((a, b) => a + b, 0) / checkTimes.length)
       : null;
 
-  const rank = getCareerRank(completedCount, accuracyPct);
-
   const mdEntries = career.matchday?.entries ?? [];
   const mdTarget = career.matchday?.targetMatches ?? 5;
   const mdNumber = career.matchday?.matchdayNumber ?? 1;
   const blitzCompleted = career.blitzCompleted ?? 0;
   const blitzCorrect = career.blitzCorrect ?? 0;
+
+  const academyResults = Object.values(career.academyResults ?? {});
+  const academyMedals = academyResults.filter((r) => r.medal !== 'NONE').length;
+  const academyGolds = academyResults.filter((r) => r.medal === 'GOLD').length;
+  const liveWatchCompleted = career.liveWatchCompleted ?? 0;
+  const liveWatchBest = career.liveWatchBestScore ?? null;
+  const showModesHub = Boolean(onStartLiveWatch || onOpenAcademy);
 
   return (
     <div
@@ -242,7 +185,7 @@ export const CaseSelectorModal: React.FC<CaseSelectorModalProps> = ({
                 <div className="font-mono text-xs font-bold text-white tabular-nums mt-0.5">
                   {accuracyPct !== null ? `${accuracyPct}%` : '--%'}{' '}
                   <span className="text-[10px] text-slate-400">
-                    ({completedCount}/{incidents.length})
+                    ({curatedCompleted}/{incidents.length})
                   </span>
                 </div>
               </div>
@@ -300,8 +243,137 @@ export const CaseSelectorModal: React.FC<CaseSelectorModalProps> = ({
           </div>
         </div>
 
-        {/* Scrollable Body: Blitz Launcher + Matchday Weekend Bar + Curated Cases Grid */}
+        {/* Scrollable Body: Live Watch & Academy + Blitz Launcher + Matchday Weekend + Curated Cases */}
         <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 flex flex-col gap-3">
+          {/* LIVE MATCH WATCH & VAR ACADEMY QUICK-LAUNCH SECTION */}
+          {showModesHub && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {onStartLiveWatch && (
+                <div className="bg-gradient-to-r from-rose-950/55 via-[#0d121c] to-[#06080d] border border-rose-500/45 rounded-sm p-3 flex flex-col justify-between gap-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="w-8 h-8 rounded-sm bg-rose-500/20 border border-rose-400/60 flex items-center justify-center shrink-0">
+                        <Eye className="w-4 h-4 text-rose-300" />
+                      </div>
+                      <div>
+                        <div className="font-mono text-[9px] font-bold tracking-widest text-rose-300 uppercase">
+                          REAL-TIME INTERVENTION // PRESS [SPACE] TO STOP PLAY
+                        </div>
+                        <h3 className="font-display text-lg font-extrabold tracking-wider uppercase text-white leading-none mt-0.5">
+                          LIVE MATCH WATCH
+                        </h3>
+                      </div>
+                    </div>
+
+                    <div className="font-mono text-[10px] text-slate-300 bg-[#06080d] border border-[#1f2b3e] px-2 py-1 rounded-sm shrink-0">
+                      RUNS:{' '}
+                      <span className="text-rose-300 font-bold tabular-nums">
+                        {liveWatchCompleted}
+                      </span>
+                      {liveWatchBest !== null && (
+                        <span className="text-slate-400 ml-1.5">
+                          BEST{' '}
+                          <span className="text-emerald-300 font-bold tabular-nums">
+                            {liveWatchBest}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {liveWatchSequences && liveWatchSequences.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {liveWatchSequences.map((seq, idx) => {
+                        const seqCat = formatCategoryBadge(seq.category);
+                        return (
+                          <button
+                            key={seq.id}
+                            type="button"
+                            onClick={() => onStartLiveWatch(seq.id)}
+                            className="px-2 py-1.5 bg-[#06080d] hover:bg-rose-500/15 border border-[#1f2b3e] hover:border-rose-400/55 rounded-sm text-left flex items-center justify-between gap-1.5 transition-colors"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1">
+                                <span className="font-mono text-[9px] font-bold text-rose-300">
+                                  LIVE #{idx + 1}
+                                </span>
+                                <span
+                                  className={`px-1 py-0 border rounded-[2px] font-mono text-[8px] font-bold ${seqCat.classes}`}
+                                >
+                                  {seqCat.shortLabel}
+                                </span>
+                              </div>
+                              <div className="font-sans text-[11px] font-semibold text-slate-200 truncate mt-0.5">
+                                {seq.title}
+                              </div>
+                            </div>
+                            <Play className="w-3 h-3 text-rose-300 shrink-0" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => onStartLiveWatch()}
+                    className="w-full py-1.5 px-3 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/60 text-rose-100 rounded-sm font-mono text-[10px] font-extrabold tracking-wider uppercase flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-rose-300" />
+                    <span>LAUNCH LIVE MATCH WATCH</span>
+                  </button>
+                </div>
+              )}
+
+              {onOpenAcademy && (
+                <div className="bg-gradient-to-r from-amber-950/50 via-[#0d121c] to-[#06080d] border border-amber-500/45 rounded-sm p-3 flex flex-col justify-between gap-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="w-8 h-8 rounded-sm bg-amber-500/20 border border-amber-400/60 flex items-center justify-center shrink-0">
+                        <GraduationCap className="w-4 h-4 text-[#ffb300]" />
+                      </div>
+                      <div>
+                        <div className="font-mono text-[9px] font-bold tracking-widest text-amber-300 uppercase">
+                          PGMOL SKILL DRILLS // 60-SECOND TIMED ROUNDS
+                        </div>
+                        <h3 className="font-display text-lg font-extrabold tracking-wider uppercase text-white leading-none mt-0.5">
+                          VAR ACADEMY TRAINING
+                        </h3>
+                      </div>
+                    </div>
+
+                    <div className="font-mono text-[10px] text-slate-300 bg-[#06080d] border border-[#1f2b3e] px-2 py-1 rounded-sm shrink-0">
+                      MEDALS:{' '}
+                      <span className="text-amber-300 font-bold tabular-nums">
+                        {academyMedals}/4
+                      </span>
+                      {academyGolds > 0 && (
+                        <span className="text-yellow-300 font-bold ml-1.5">
+                          ({academyGolds} GOLD)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <p className="font-sans text-xs text-slate-300 leading-snug">
+                    Sharpen Stockley Park fundamentals under a 60-second clock:
+                    perpendicular Parallax Traps, 1.0x Force Audits, 18-Yard Box
+                    Boundaries, and Handball Silhouette rulings.
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={onOpenAcademy}
+                    className="w-full py-1.5 px-3 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/60 text-amber-100 rounded-sm font-mono text-[10px] font-extrabold tracking-wider uppercase flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <GraduationCap className="w-3.5 h-3.5 text-[#ffb300]" />
+                    <span>OPEN VAR ACADEMY DRILLS &rarr;</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* VAR BLITZ — ENDLESS PROCEDURAL MODE LAUNCHER PANEL */}
           <div className="bg-gradient-to-r from-violet-950/60 via-[#0d121c] to-[#06080d] border border-violet-500/45 rounded-sm p-3 flex flex-col gap-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -382,13 +454,14 @@ export const CaseSelectorModal: React.FC<CaseSelectorModalProps> = ({
             </button>
           </div>
 
-          {/* 12 Curated Matchday Incidents Grid */}
+          {/* Curated Matchday Incidents Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {incidents.map((inc) => {
               const isCurrent = inc.id === currentIncidentId;
               const prevResult = career.resultsById[inc.id];
-              const catChip = formatCategoryChip(inc.category);
+              const catChip = formatCategoryBadge(inc.category);
               const hasMultiPhase = Boolean(inc.appPhases && inc.appPhases.length > 0);
+              const hasGlt = Boolean(inc.groundTruth.gltTruth);
 
               return (
                 <button
@@ -423,6 +496,11 @@ export const CaseSelectorModal: React.FC<CaseSelectorModalProps> = ({
                         <span className="px-1.5 py-[1px] border rounded-[2px] font-mono text-[9px] font-bold bg-violet-500/20 text-violet-200 border-violet-400/50 flex items-center gap-1">
                           <Layers className="w-2.5 h-2.5" />
                           MULTI-PHASE APP
+                        </span>
+                      )}
+                      {hasGlt && (
+                        <span className="px-1.5 py-[1px] border rounded-[2px] font-mono text-[9px] font-bold bg-emerald-500/20 text-emerald-200 border-emerald-400/50">
+                          GLT 3D
                         </span>
                       )}
                     </div>

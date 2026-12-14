@@ -6,18 +6,12 @@ import {
   Flag,
   Pause,
   Play,
+  Radio,
   SkipBack,
   SkipForward,
 } from 'lucide-react';
 import { PlaybackConsoleProps } from '../types/ui';
 import { MatchEventType } from '../types/var';
-
-const SPEED_OPTIONS: { value: number; label: string }[] = [
-  { value: 0.1, label: '0.1x' },
-  { value: 0.25, label: '0.25x' },
-  { value: 0.5, label: '0.5x' },
-  { value: 1.0, label: '1.0x REAL-TIME' },
-];
 
 function getEventStyle(type: MatchEventType): {
   shortCode: string;
@@ -28,7 +22,7 @@ function getEventStyle(type: MatchEventType): {
   switch (type) {
     case 'kick':
       return {
-        shortCode: 'KICK',
+        shortCode: 'PASS',
         pinClass: 'bg-[#00e5ff] text-slate-950 border-cyan-200',
         lineClass: 'bg-[#00e5ff]/75',
         pillClass:
@@ -84,7 +78,7 @@ function getEventStyle(type: MatchEventType): {
       };
     case 'phase_1':
       return {
-        shortCode: 'APP1',
+        shortCode: 'P1',
         pinClass: 'bg-violet-400 text-slate-950 border-violet-200',
         lineClass: 'bg-violet-400/75',
         pillClass:
@@ -92,7 +86,7 @@ function getEventStyle(type: MatchEventType): {
       };
     case 'phase_2':
       return {
-        shortCode: 'APP2',
+        shortCode: 'P2',
         pinClass: 'bg-cyan-300 text-slate-950 border-cyan-100',
         lineClass: 'bg-cyan-300/75',
         pillClass:
@@ -108,13 +102,18 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
   speed,
   kickFrame,
   timelineEvents,
+  operatorMode,
+  liveWatchWatching = false,
   onTogglePlay,
   onSeekFrame,
   onStepFrame,
   onSetSpeed,
   onJumpToDefault,
+  onJumpToKeyFrame,
   onJumpToKickFrame,
+  onStopPlayLiveWatch,
 }) => {
+  const isPro = operatorMode === 'pro';
   const fps = Math.max(1, incident.fps || 50);
   const totalFrames = Math.max(1, Math.round(incident.durationSec * fps));
   const clampedFrame = Math.max(0, Math.min(totalFrames, Math.round(currentFrame)));
@@ -129,7 +128,15 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
     [timelineEvents]
   );
 
+  const speedOptions: { value: number; label: string }[] = [
+    { value: 0.1, label: '0.1x' },
+    { value: 0.25, label: '0.25x' },
+    { value: 0.5, label: '0.5x' },
+    { value: 1.0, label: isPro ? '1.0x REAL-TIME' : '1.0x Real-Time' },
+  ];
+
   const handleJogPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (liveWatchWatching) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     dragActiveRef.current = true;
@@ -139,7 +146,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
   };
 
   const handleJogPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragActiveRef.current) return;
+    if (!dragActiveRef.current || liveWatchWatching) return;
     const dx = e.clientX - lastXRef.current;
     lastXRef.current = e.clientX;
     pixelAccumRef.current += dx;
@@ -162,6 +169,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
   };
 
   const handleJogWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (liveWatchWatching) return;
     e.preventDefault();
     const dir = e.deltaY > 0 || e.deltaX > 0 ? 1 : -1;
     onStepFrame(dir);
@@ -180,19 +188,76 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
   const dialRotationDeg = clampedFrame * 18;
   const notchAngles = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330];
 
+  // Live Match Watch Watching State: Lock manual scrubbing and surface Stop Play CTA
+  if (liveWatchWatching) {
+    return (
+      <div className="w-full bg-[#0d121c] border border-rose-500/60 rounded-sm p-2.5 flex flex-col gap-2 select-none shadow-[0_0_24px_rgba(255,46,76,0.18)]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="relative flex h-2.5 w-2.5">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-80" />
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#ff2e4c]" />
+            </span>
+            <span className="font-mono text-xs font-extrabold tracking-wider text-rose-200 uppercase">
+              LIVE BROADCAST STREAM &mdash; SCRUBBING LOCKED UNTIL YOU STOP PLAY
+            </span>
+          </div>
+          <span className="font-mono text-[11px] font-bold text-slate-300 tabular-nums">
+            {(clampedFrame / fps).toFixed(2)}s / {incident.durationSec.toFixed(2)}s
+          </span>
+        </div>
+
+        {/* Read-Only Live Stream Progress Track */}
+        <div className="h-2.5 w-full bg-[#06080d] border border-[#1f2b3e] rounded-full overflow-hidden">
+          <div
+            className="h-full bg-gradient-to-r from-rose-600 via-[#ff2e4c] to-amber-400 transition-all duration-75"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <span className="font-sans text-xs text-slate-300">
+            Watch live play closely. Press{' '}
+            <kbd className="px-1.5 py-0.5 bg-[#141c2b] border border-[#1f2b3e] rounded-[2px] font-mono text-[10px] text-amber-300">
+              Space
+            </kbd>{' '}
+            if you spot a clear &amp; obvious offence.
+          </span>
+
+          {onStopPlayLiveWatch && (
+            <button
+              type="button"
+              onClick={onStopPlayLiveWatch}
+              className="px-4 py-2 bg-gradient-to-r from-rose-600 to-[#ff2e4c] hover:from-rose-500 hover:to-rose-400 border border-amber-200 text-white rounded-sm font-display text-base font-extrabold tracking-wider uppercase flex items-center gap-2 shadow-[0_0_20px_rgba(255,46,76,0.4)] transition-all shrink-0"
+            >
+              <Radio className="w-4 h-4" />
+              <span>[SPACE] STOP PLAY — VAR CHECK!</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="w-full bg-[#0d121c] border border-[#1f2b3e] rounded-sm p-2.5 flex flex-col gap-2 select-none">
-      {/* Row 1: High-Precision Timeline Scrubber + Interactive Event Markers */}
+      {/* Row 1: Timeline Scrubber + Quick Jumps */}
       <div className="flex flex-col gap-1">
-        <div className="flex items-center justify-between text-[10px] font-mono">
+        <div className="flex items-center justify-between text-[10px] font-mono gap-2">
           <div className="flex items-center gap-2">
-            <span className="text-slate-400 uppercase tracking-wider">
-              EVS LSM-VIA TIMELINE
+            <span className="text-slate-300 font-semibold tracking-wider">
+              {isPro ? 'EVS LSM-VIA TIMELINE' : 'Replay Timeline'}
             </span>
-            <span className="px-1.5 py-[1px] bg-[#06080d] border border-[#1f2b3e] rounded-[1px] text-cyan-300 font-bold tabular-nums">
-              FRM {String(clampedFrame).padStart(4, '0')} /{' '}
-              {String(totalFrames).padStart(4, '0')}
-            </span>
+            {isPro ? (
+              <span className="px-1.5 py-[1px] bg-[#06080d] border border-[#1f2b3e] rounded-[1px] text-cyan-300 font-bold tabular-nums">
+                FRM {String(clampedFrame).padStart(4, '0')} /{' '}
+                {String(totalFrames).padStart(4, '0')}
+              </span>
+            ) : (
+              <span className="px-1.5 py-[1px] bg-[#06080d] border border-[#1f2b3e] rounded-[1px] text-cyan-300 font-bold tabular-nums">
+                Frame {clampedFrame}
+              </span>
+            )}
             <span className="text-slate-400 tabular-nums hidden sm:inline">
               {(clampedFrame / fps).toFixed(2)}s / {incident.durationSec.toFixed(2)}s
             </span>
@@ -201,12 +266,12 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={onJumpToDefault}
-              title={`Jump to Default Incident Frame (F${incident.defaultFrame})`}
+              onClick={onJumpToKeyFrame ?? onJumpToDefault}
+              title={`Jump to Key Incident Frame (Frame ${incident.defaultFrame})`}
               className="px-2 py-0.5 bg-[#141c2b] hover:bg-amber-500/15 border border-amber-500/40 text-amber-300 rounded-sm font-mono text-[10px] font-bold flex items-center gap-1 transition-colors"
             >
               <Flag className="w-2.5 h-2.5" />
-              <span>JUMP TO INCIDENT</span>
+              <span>{isPro ? 'JUMP TO INCIDENT' : 'Jump to Key Frame'}</span>
             </button>
             <button
               type="button"
@@ -214,8 +279,10 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
               disabled={kickFrame === null}
               title={
                 kickFrame !== null
-                  ? `Jump to Marked Kick Frame (F${kickFrame})`
-                  : 'Mark Kick Point first [K]'
+                  ? `Jump to Marked Pass Frame (Frame ${kickFrame})`
+                  : isPro
+                    ? 'Mark Kick Point first [K]'
+                    : 'Mark the Pass Frame first [K]'
               }
               className={`px-2 py-0.5 border rounded-sm font-mono text-[10px] font-bold flex items-center gap-1 transition-colors ${
                 kickFrame !== null
@@ -225,7 +292,13 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
             >
               <Crosshair className="w-2.5 h-2.5" />
               <span>
-                {kickFrame !== null ? `GO TO KICK (F${kickFrame})` : 'GO TO KICK'}
+                {isPro
+                  ? kickFrame !== null
+                    ? `GO TO KICK (F${kickFrame})`
+                    : 'GO TO KICK'
+                  : kickFrame !== null
+                    ? `Pass Frame (F${kickFrame})`
+                    : 'Go to Pass Frame'}
               </span>
             </button>
           </div>
@@ -233,7 +306,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
 
         {/* Scrubber Track with Event Pin Rail + Tick Ruler + Incident & Kick Markers */}
         <div className="relative h-10 bg-[#06080d] border border-[#1f2b3e] rounded-sm overflow-visible">
-          {/* Interactive Event Pin Rail (top 14px, z-30, clickable without blocking slider below) */}
+          {/* Interactive Event Pin Rail */}
           <div className="relative h-4 mx-1 pointer-events-none">
             {sortedEvents.map((ev, idx) => {
               const evPct = Math.max(
@@ -251,7 +324,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
                     e.stopPropagation();
                     onSeekFrame(ev.frame);
                   }}
-                  title={`F${ev.frame}: ${ev.label} (Click to jump)`}
+                  title={`Frame ${ev.frame}: ${ev.label} (Click to jump)`}
                   style={{ left: `${evPct}%` }}
                   className={`pointer-events-auto absolute top-0.5 -translate-x-1/2 z-30 px-1 py-0 border rounded-[1px] font-mono text-[7.5px] font-extrabold leading-[12px] tracking-tight transition-transform hover:scale-110 ${
                     style.pinClass
@@ -265,7 +338,6 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
 
           {/* Lower 24px Scrubber Track */}
           <div className="relative h-6 flex items-center px-1">
-            {/* Vertical event hairline ticks extending across track */}
             {sortedEvents.map((ev, idx) => {
               const evPct = Math.max(
                 2,
@@ -281,7 +353,6 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
               );
             })}
 
-            {/* Background frame ruler ticks */}
             <div className="absolute inset-x-2 top-0.5 bottom-0.5 flex justify-between items-end pointer-events-none opacity-45">
               {Array.from({ length: 41 }).map((_, idx) => (
                 <span
@@ -297,7 +368,6 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
               ))}
             </div>
 
-            {/* Progress Fill Bar */}
             <div className="relative w-full h-1.5 bg-[#141c2b] rounded-full overflow-visible pointer-events-none">
               <div
                 className="h-full bg-gradient-to-r from-cyan-600 to-[#00e5ff] rounded-full"
@@ -305,18 +375,18 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
               />
             </div>
 
-            {/* Default Incident Marker (Amber) */}
+            {/* Key Incident Marker (Amber) */}
             <div
               className="absolute top-0 bottom-0 -translate-x-1/2 pointer-events-none flex flex-col items-center"
               style={{ left: `${defaultPct}%` }}
             >
               <div className="w-px flex-1 bg-[#ffb300]/80" />
               <span className="px-1 bg-[#ffb300] text-slate-950 font-mono text-[7.5px] font-extrabold leading-tight rounded-[1px]">
-                INC
+                {isPro ? 'INC' : 'KEY'}
               </span>
             </div>
 
-            {/* Kick-Point Marker (Cyan) */}
+            {/* Pass/Kick Marker (Cyan) */}
             {kickPct !== null && (
               <div
                 className="absolute top-0 bottom-0 -translate-x-1/2 pointer-events-none flex flex-col items-center z-10"
@@ -324,12 +394,11 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
               >
                 <div className="w-px flex-1 bg-[#00e5ff]" />
                 <span className="px-1 bg-[#00e5ff] text-slate-950 font-mono text-[7.5px] font-extrabold leading-tight rounded-[1px] shadow-[0_0_8px_rgba(0,229,255,0.85)]">
-                  KICK
+                  {isPro ? 'KICK' : 'PASS'}
                 </span>
               </div>
             )}
 
-            {/* Native Accessible Range Input */}
             <input
               type="range"
               min={0}
@@ -337,14 +406,14 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
               step={1}
               value={clampedFrame}
               onChange={(e) => onSeekFrame(Number(e.target.value))}
-              aria-label="EVS Replay Frame Scrubber"
+              aria-label="Replay Timeline Scrubber"
               className="vor-scrubber absolute inset-0 w-full h-full z-20"
             />
           </div>
         </div>
 
-        {/* Quick-Jump Event Legend Row (guarantees overlapping timestamps remain 100% clickable) */}
-        {sortedEvents.length > 0 && (
+        {/* Pro-only Quick-Jump Event Legend Row */}
+        {isPro && sortedEvents.length > 0 && (
           <div className="flex flex-wrap items-center gap-1 pt-0.5">
             <span className="font-mono text-[9px] font-bold tracking-wider text-slate-500 uppercase mr-0.5">
               EVENT PINS:
@@ -371,7 +440,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
         )}
       </div>
 
-      {/* Row 2: Transport Buttons + Speed Pills + Interactive EVS Jog-Shuttle Wheel */}
+      {/* Row 2: Transport Buttons + Speed Pills + (Pro Only: Interactive EVS Jog-Shuttle Wheel) */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1">
           <button
@@ -439,7 +508,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
         </div>
 
         <div className="flex items-center gap-1 bg-[#06080d] p-0.5 border border-[#1f2b3e] rounded-sm">
-          {SPEED_OPTIONS.map((opt) => {
+          {speedOptions.map((opt) => {
             const active = Math.abs(speed - opt.value) < 0.01;
             const isRealTime = opt.value === 1.0;
             return (
@@ -461,70 +530,72 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
           })}
         </div>
 
-        <div className="flex items-center gap-2 pl-2 border-l border-[#1f2b3e]">
-          <div className="hidden sm:flex flex-col items-end leading-tight">
-            <span className="font-mono text-[9px] font-bold tracking-wider text-slate-400">
-              JOG WHEEL
-            </span>
-            <span className="font-mono text-[8px] text-cyan-400/80">
-              DRAG / SCROLL
-            </span>
-          </div>
+        {isPro && (
+          <div className="flex items-center gap-2 pl-2 border-l border-[#1f2b3e]">
+            <div className="hidden sm:flex flex-col items-end leading-tight">
+              <span className="font-mono text-[9px] font-bold tracking-wider text-slate-400">
+                JOG WHEEL
+              </span>
+              <span className="font-mono text-[8px] text-cyan-400/80">
+                DRAG / SCROLL
+              </span>
+            </div>
 
-          <div
-            role="slider"
-            tabIndex={0}
-            aria-label="EVS Jog Shuttle Wheel"
-            aria-valuemin={0}
-            aria-valuemax={totalFrames}
-            aria-valuenow={clampedFrame}
-            onPointerDown={handleJogPointerDown}
-            onPointerMove={handleJogPointerMove}
-            onPointerUp={handleJogPointerUp}
-            onPointerCancel={handleJogPointerUp}
-            onWheel={handleJogWheel}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowLeft') {
-                e.preventDefault();
-                onStepFrame(-1);
-              } else if (e.key === 'ArrowRight') {
-                e.preventDefault();
-                onStepFrame(1);
-              }
-            }}
-            title="Drag left/right or scroll wheel to jog frame-by-frame"
-            className={`relative w-11 h-11 rounded-full cursor-ew-resize flex items-center justify-center border-2 transition-shadow ${
-              isDraggingJog
-                ? 'border-[#00e5ff] shadow-[0_0_14px_rgba(0,229,255,0.45)]'
-                : 'border-[#2c3b55] hover:border-cyan-500/70'
-            }`}
-            style={{
-              background:
-                'radial-gradient(circle at 35% 30%, #2a374f 0%, #141c2b 58%, #070a10 100%)',
-            }}
-          >
             <div
-              className="absolute inset-0 rounded-full transition-transform duration-75"
-              style={{ transform: `rotate(${dialRotationDeg}deg)` }}
+              role="slider"
+              tabIndex={0}
+              aria-label="EVS Jog Shuttle Wheel"
+              aria-valuemin={0}
+              aria-valuemax={totalFrames}
+              aria-valuenow={clampedFrame}
+              onPointerDown={handleJogPointerDown}
+              onPointerMove={handleJogPointerMove}
+              onPointerUp={handleJogPointerUp}
+              onPointerCancel={handleJogPointerUp}
+              onWheel={handleJogWheel}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  onStepFrame(-1);
+                } else if (e.key === 'ArrowRight') {
+                  e.preventDefault();
+                  onStepFrame(1);
+                }
+              }}
+              title="Drag left/right or scroll wheel to jog frame-by-frame"
+              className={`relative w-11 h-11 rounded-full cursor-ew-resize flex items-center justify-center border-2 transition-shadow ${
+                isDraggingJog
+                  ? 'border-[#00e5ff] shadow-[0_0_14px_rgba(0,229,255,0.45)]'
+                  : 'border-[#2c3b55] hover:border-cyan-500/70'
+              }`}
+              style={{
+                background:
+                  'radial-gradient(circle at 35% 30%, #2a374f 0%, #141c2b 58%, #070a10 100%)',
+              }}
             >
-              {notchAngles.map((deg) => (
-                <span
-                  key={deg}
-                  className="absolute left-1/2 top-0.5 w-0.5 h-1.5 -ml-[1px] bg-slate-400/60 rounded-full"
-                  style={{
-                    transformOrigin: '1px 20px',
-                    transform: `rotate(${deg}deg)`,
-                  }}
-                />
-              ))}
-              <div className="absolute top-2 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-[#06080d] border border-[#00e5ff]/70 shadow-inner" />
-            </div>
+              <div
+                className="absolute inset-0 rounded-full transition-transform duration-75"
+                style={{ transform: `rotate(${dialRotationDeg}deg)` }}
+              >
+                {notchAngles.map((deg) => (
+                  <span
+                    key={deg}
+                    className="absolute left-1/2 top-0.5 w-0.5 h-1.5 -ml-[1px] bg-slate-400/60 rounded-full"
+                    style={{
+                      transformOrigin: '1px 20px',
+                      transform: `rotate(${deg}deg)`,
+                    }}
+                  />
+                ))}
+                <div className="absolute top-2 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-[#06080d] border border-[#00e5ff]/70 shadow-inner" />
+              </div>
 
-            <div className="w-4 h-4 rounded-full bg-[#0a0f18] border border-slate-600/70 flex items-center justify-center pointer-events-none">
-              <div className="w-1.5 h-1.5 rounded-full bg-[#00e5ff]/80" />
+              <div className="w-4 h-4 rounded-full bg-[#0a0f18] border border-slate-600/70 flex items-center justify-center pointer-events-none">
+                <div className="w-1.5 h-1.5 rounded-full bg-[#00e5ff]/80" />
+              </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

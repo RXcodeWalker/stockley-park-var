@@ -1,9 +1,12 @@
 import React from 'react';
 import {
   Activity,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Crosshair,
+  Flag,
   Move,
   ScanLine,
   Sliders,
@@ -18,13 +21,19 @@ export const CalibrationToolsPanel: React.FC<CalibrationToolsPanelProps> = ({
   currentFrame,
   activeTool,
   calibration,
+  operatorMode,
+  guidedSteps,
   onSelectTool,
   onMarkKickFrame,
   onNudgeOffsideLine,
   onToggleSaot,
   onToggleLineLaser,
+  onToggleGltReplay,
   onClearCalibration,
+  onJumpToKeyFrame,
+  onJumpToRecommendedAngle,
 }) => {
+  const isPro = operatorMode === 'pro';
   const { toolsEnabled } = incident;
   const offsideAvailable = toolsEnabled.offsideLines;
   const kickAvailable = toolsEnabled.offsideLines || toolsEnabled.saotSkeleton;
@@ -34,6 +43,9 @@ export const CalibrationToolsPanel: React.FC<CalibrationToolsPanelProps> = ({
     toolsEnabled.offsideLines;
   const saotAvailable = toolsEnabled.saotSkeleton;
   const contactAvailable = toolsEnabled.contactMarker;
+  const gltAvailable = Boolean(
+    incident.groundTruth.gltTruth || toolsEnabled.gltReplay
+  );
 
   const hasDefLine = calibration.defenderLineX !== null;
   const hasAttLine = calibration.attackerLineX !== null;
@@ -43,15 +55,31 @@ export const CalibrationToolsPanel: React.FC<CalibrationToolsPanelProps> = ({
         10
       : null;
 
-  const laserLabel =
-    incident.lineOverlayType === '18_yard'
+  const laserLabel = isPro
+    ? incident.lineOverlayType === '18_yard'
       ? '18-YD BOX LASER'
       : incident.lineOverlayType === 'goal_line' ||
           incident.lineOverlayType === 'byline'
         ? 'GOAL / BYLINE LASER'
-        : '3D LINE LASER';
+        : '3D LINE LASER'
+    : incident.lineOverlayType === '18_yard'
+      ? '18-Yard Box Laser'
+      : incident.lineOverlayType === 'goal_line' ||
+          incident.lineOverlayType === 'byline'
+        ? 'Goal-Line Laser'
+        : '3D Pitch Laser';
 
-  // Build concise live calibration status string
+  // Guided 4-Step Workflow items for Standard Mode
+  const guidedItems = [
+    { id: 1, label: '1. Key Moment', done: guidedSteps.step1Scrubbed },
+    { id: 2, label: '2. Best Angle', done: guidedSteps.step2AngleChecked },
+    { id: 3, label: '3. Verify Line / Contact', done: guidedSteps.step3VerifiedTool },
+    { id: 4, label: '4. Transmit Call', done: guidedSteps.step4RulingSelected },
+  ];
+  const firstPendingStepId =
+    guidedItems.find((s) => !s.done)?.id ?? null;
+
+  // Build concise live calibration status string (Pro VOR mode)
   let statusReadout = `FRAME ${currentFrame} | READY`;
   let statusTone = 'text-slate-300 border-[#1f2b3e] bg-[#06080d]';
 
@@ -72,6 +100,9 @@ export const CalibrationToolsPanel: React.FC<CalibrationToolsPanelProps> = ({
       statusReadout = `${kickPart} | PLACE ${!hasDefLine ? 'BLUE DEF' : 'RED ATT'} LINE`;
       statusTone = 'text-cyan-300 border-cyan-500/30 bg-cyan-500/5';
     }
+  } else if (gltAvailable && calibration.gltReplayActive) {
+    statusReadout = `HAWK-EYE GLT 3D: ACTIVE @ FRAME ${currentFrame}`;
+    statusTone = 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10';
   } else if (calibration.pinnedContacts.length > 0) {
     const latest =
       calibration.pinnedContacts[calibration.pinnedContacts.length - 1];
@@ -89,20 +120,79 @@ export const CalibrationToolsPanel: React.FC<CalibrationToolsPanelProps> = ({
         <div className="flex items-center gap-1.5">
           <Sliders className="w-3.5 h-3.5 text-[#00e5ff]" />
           <h2 className="font-display text-sm font-bold tracking-wider uppercase text-slate-100">
-            HAWK-EYE & CALIBRATION DECK
+            {isPro ? 'HAWK-EYE & CALIBRATION DECK' : 'GUIDED REVIEW & TOOLS'}
           </h2>
         </div>
 
         <button
           type="button"
           onClick={onClearCalibration}
-          title="Reset all calibrated lines, kick mark, and pins"
+          title="Reset all calibrated lines, pass mark, and contact pins"
           className="px-2 py-0.5 bg-[#06080d] hover:bg-rose-500/15 border border-[#1f2b3e] hover:border-rose-500/50 text-slate-300 hover:text-rose-300 rounded-sm font-mono text-[10px] font-bold flex items-center gap-1 transition-colors"
         >
           <Trash2 className="w-3 h-3" />
-          <span>CLEAR LINES</span>
+          <span>{isPro ? 'CLEAR LINES' : 'Reset'}</span>
         </button>
       </div>
+
+      {/* Standard Mode: 4-Step Guided Workflow Rail + One-Click Assist */}
+      {!isPro && (
+        <div className="bg-[#06080d] border border-cyan-500/30 rounded-sm p-2 flex flex-col gap-2">
+          <div className="grid grid-cols-2 gap-1.5">
+            {guidedItems.map((step) => {
+              const isNext = !step.done && step.id === firstPendingStepId;
+              return (
+                <div
+                  key={step.id}
+                  className={`px-2 py-1 rounded-sm border flex items-center gap-1.5 transition-colors ${
+                    step.done
+                      ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200'
+                      : isNext
+                        ? 'bg-cyan-500/15 border-cyan-400/60 text-cyan-100'
+                        : 'bg-[#0d121c] border-[#1f2b3e] text-slate-400'
+                  }`}
+                >
+                  {step.done ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  ) : (
+                    <span
+                      className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center font-mono text-[8px] font-bold shrink-0 ${
+                        isNext
+                          ? 'border-[#00e5ff] text-[#00e5ff]'
+                          : 'border-slate-600 text-slate-500'
+                      }`}
+                    >
+                      {step.id}
+                    </span>
+                  )}
+                  <span className="font-mono text-[10px] font-bold truncate">
+                    {step.label}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={onJumpToKeyFrame}
+              className="px-2 py-1 bg-[#141c2b] hover:bg-amber-500/15 border border-amber-500/45 text-amber-200 rounded-sm font-mono text-[10px] font-bold flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Flag className="w-3 h-3 text-[#ffb300] shrink-0" />
+              <span className="truncate">Jump to Key Frame</span>
+            </button>
+            <button
+              type="button"
+              onClick={onJumpToRecommendedAngle}
+              className="px-2 py-1 bg-[#141c2b] hover:bg-cyan-500/15 border border-cyan-500/45 text-cyan-200 rounded-sm font-mono text-[10px] font-bold flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Compass className="w-3 h-3 text-[#00e5ff] shrink-0" />
+              <span className="truncate">Best Angle</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Primary Tool Grid */}
       <div className="grid grid-cols-2 gap-1.5">
@@ -119,21 +209,23 @@ export const CalibrationToolsPanel: React.FC<CalibrationToolsPanelProps> = ({
           <span className="flex items-center gap-1.5 min-w-0">
             <Move className="w-3.5 h-3.5 text-[#00e5ff] shrink-0" />
             <span className="font-mono text-[10px] font-bold truncate">
-              INSPECT / PAN
+              {isPro ? 'INSPECT / PAN' : 'Inspect / Pan'}
             </span>
           </span>
-          <span className="font-mono text-[9px] text-slate-400 shrink-0">[1]</span>
+          {isPro && (
+            <span className="font-mono text-[9px] text-slate-400 shrink-0">[1]</span>
+          )}
         </button>
 
-        {/* K. MARK KICK FRAME */}
+        {/* K. MARK KICK / PASS FRAME */}
         <button
           type="button"
           onClick={onMarkKickFrame}
           disabled={!kickAvailable}
           title={
             kickAvailable
-              ? 'Lock current frame as Pass Kick Point [K]'
-              : 'Kick Point marker not required for this incident'
+              ? 'Lock current frame as Pass Frame [K]'
+              : 'Pass frame marker not required for this incident'
           }
           className={`px-2 py-1.5 rounded-sm border text-left transition-all flex items-center justify-between gap-1 ${
             !kickAvailable
@@ -146,12 +238,18 @@ export const CalibrationToolsPanel: React.FC<CalibrationToolsPanelProps> = ({
           <span className="flex items-center gap-1.5 min-w-0">
             <Crosshair className="w-3.5 h-3.5 text-[#00e5ff] shrink-0" />
             <span className="font-mono text-[10px] font-bold truncate">
-              {calibration.kickFrame !== null
-                ? `KICK: F${calibration.kickFrame}`
-                : 'MARK KICK FRAME'}
+              {isPro
+                ? calibration.kickFrame !== null
+                  ? `KICK: F${calibration.kickFrame}`
+                  : 'MARK KICK FRAME'
+                : calibration.kickFrame !== null
+                  ? `Pass Frame (F${calibration.kickFrame})`
+                  : 'Mark Pass Frame'}
             </span>
           </span>
-          <span className="font-mono text-[9px] text-slate-400 shrink-0">[K]</span>
+          {isPro && (
+            <span className="font-mono text-[9px] text-slate-400 shrink-0">[K]</span>
+          )}
         </button>
 
         {/* 2. BLUE LINE (DEFENDER) */}
@@ -172,10 +270,12 @@ export const CalibrationToolsPanel: React.FC<CalibrationToolsPanelProps> = ({
           <span className="flex items-center gap-1.5 min-w-0">
             <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
             <span className="font-mono text-[10px] font-bold truncate">
-              BLUE LINE (DEF)
+              {isPro ? 'BLUE LINE (DEF)' : 'Draw Offside (1/2 Def)'}
             </span>
           </span>
-          <span className="font-mono text-[9px] text-slate-400 shrink-0">[2]</span>
+          {isPro && (
+            <span className="font-mono text-[9px] text-slate-400 shrink-0">[2]</span>
+          )}
         </button>
 
         {/* 3. RED LINE (ATTACKER) */}
@@ -196,10 +296,12 @@ export const CalibrationToolsPanel: React.FC<CalibrationToolsPanelProps> = ({
           <span className="flex items-center gap-1.5 min-w-0">
             <span className="w-2 h-2 rounded-full bg-[#ff2e4c] shrink-0" />
             <span className="font-mono text-[10px] font-bold truncate">
-              RED LINE (ATT)
+              {isPro ? 'RED LINE (ATT)' : 'Draw Offside (2/2 Att)'}
             </span>
           </span>
-          <span className="font-mono text-[9px] text-slate-400 shrink-0">[3]</span>
+          {isPro && (
+            <span className="font-mono text-[9px] text-slate-400 shrink-0">[3]</span>
+          )}
         </button>
 
         {/* 4. PIN CONTACT MARKER */}
@@ -220,13 +322,15 @@ export const CalibrationToolsPanel: React.FC<CalibrationToolsPanelProps> = ({
           <span className="flex items-center gap-1.5 min-w-0">
             <Target className="w-3.5 h-3.5 text-[#ffb300] shrink-0" />
             <span className="font-mono text-[10px] font-bold truncate">
-              PIN CONTACT
+              {isPro ? 'PIN CONTACT' : 'Pin Contact Point'}
               {calibration.pinnedContacts.length > 0
                 ? ` (${calibration.pinnedContacts.length})`
                 : ''}
             </span>
           </span>
-          <span className="font-mono text-[9px] text-slate-400 shrink-0">[4]</span>
+          {isPro && (
+            <span className="font-mono text-[9px] text-slate-400 shrink-0">[4]</span>
+          )}
         </button>
 
         {/* 3D LINE LASER TOGGLE */}
@@ -268,7 +372,9 @@ export const CalibrationToolsPanel: React.FC<CalibrationToolsPanelProps> = ({
           <span className="flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-[#00e5ff]" />
             <span className="font-mono text-[10px] font-bold tracking-wider">
-              SAOT 3D SKELETON LIMB PROJECTION
+              {isPro
+                ? 'SAOT 3D SKELETON LIMB PROJECTION'
+                : '3D Offside Skeleton'}
             </span>
           </span>
           <span
@@ -278,13 +384,62 @@ export const CalibrationToolsPanel: React.FC<CalibrationToolsPanelProps> = ({
                 : 'bg-[#141c2b] text-slate-400'
             }`}
           >
-            {calibration.saotEnabled ? 'ACTIVE' : 'ENGAGE'}
+            {calibration.saotEnabled ? 'ACTIVE' : isPro ? 'ENGAGE' : 'SHOW'}
           </span>
         </button>
       )}
 
-      {/* Fine 1cm Micro-Nudge Controls (once Blue/Red lines are placed) */}
-      {(hasDefLine || hasAttLine) && offsideAvailable && (
+      {/* Hawk-Eye GLT 3D Virtual Replay Toggle (when goal-line incident has GLT) */}
+      {gltAvailable && (
+        <button
+          type="button"
+          onClick={() => onToggleGltReplay?.()}
+          disabled={!onToggleGltReplay}
+          className={`w-full px-2.5 py-1.5 rounded-sm border flex items-center justify-between transition-all ${
+            !onToggleGltReplay
+              ? 'bg-[#06080d]/60 border-[#1f2b3e]/60 text-slate-600 cursor-not-allowed'
+              : calibration.gltReplayActive
+                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100 shadow-[0_0_12px_rgba(16,185,129,0.22)]'
+                : 'bg-[#06080d] border-[#1f2b3e] text-slate-300 hover:bg-[#141c2b] hover:border-emerald-500/50'
+          }`}
+        >
+          <span className="flex items-center gap-1.5">
+            <ScanLine className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="font-mono text-[10px] font-bold tracking-wider">
+              {isPro ? 'HAWK-EYE GLT 3D VIRTUAL REPLAY' : 'Hawk-Eye GLT 3D'}
+            </span>
+          </span>
+          <span
+            className={`px-1.5 py-[1px] rounded-[2px] font-mono text-[9px] font-bold ${
+              calibration.gltReplayActive
+                ? 'bg-emerald-400 text-slate-950'
+                : 'bg-[#141c2b] text-slate-400'
+            }`}
+          >
+            {calibration.gltReplayActive ? 'ACTIVE' : isPro ? 'ENGAGE' : 'VIEW'}
+          </span>
+        </button>
+      )}
+
+      {/* Standard Mode: Compact Verdict Pill (replaces dense 1cm micro-nudge & raw telemetry) */}
+      {!isPro && deltaCm !== null && offsideAvailable && (
+        <div
+          className={`px-2.5 py-1 rounded-sm border font-mono text-[11px] font-extrabold flex items-center justify-between ${
+            deltaCm < 0
+              ? 'bg-rose-500/15 border-rose-500/50 text-rose-200'
+              : 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200'
+          }`}
+        >
+          <span>LINE MARGIN VERDICT</span>
+          <span className="tabular-nums">
+            {deltaCm > 0 ? `+${deltaCm.toFixed(1)}` : deltaCm.toFixed(1)} cm ·{' '}
+            {deltaCm < 0 ? 'OFFSIDE' : 'ONSIDE'}
+          </span>
+        </div>
+      )}
+
+      {/* Pro Mode Only: Fine 1cm Micro-Nudge Controls + Raw Calibration Readout */}
+      {isPro && (hasDefLine || hasAttLine) && offsideAvailable && (
         <div className="grid grid-cols-1 gap-1.5 pt-0.5">
           {hasDefLine && calibration.defenderLineX !== null && (
             <div className="flex items-center justify-between gap-1.5 px-2 py-1 bg-blue-500/10 border border-blue-500/35 rounded-sm">
@@ -340,13 +495,14 @@ export const CalibrationToolsPanel: React.FC<CalibrationToolsPanelProps> = ({
         </div>
       )}
 
-      {/* Live Calibration Status Readout Strip */}
-      <div
-        className={`px-2 py-1 border rounded-sm font-mono text-[10px] font-bold tracking-wide flex items-center gap-1.5 truncate ${statusTone}`}
-      >
-        <Activity className="w-3 h-3 shrink-0" />
-        <span className="truncate tabular-nums">{statusReadout}</span>
-      </div>
+      {isPro && (
+        <div
+          className={`px-2 py-1 border rounded-sm font-mono text-[10px] font-bold tracking-wide flex items-center gap-1.5 truncate ${statusTone}`}
+        >
+          <Activity className="w-3 h-3 shrink-0" />
+          <span className="truncate tabular-nums">{statusReadout}</span>
+        </div>
+      )}
     </section>
   );
 };

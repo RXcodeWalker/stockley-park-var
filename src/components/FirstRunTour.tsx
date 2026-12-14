@@ -31,88 +31,88 @@ interface TourStepContent {
 
 const TOUR_STEPS: TourStepContent[] = [
   {
-    badge: 'STEP 01 // CAMERA MATRIX',
-    title: 'Multi-Angle Broadcast Matrix',
+    badge: 'STEP 01 // WORKSTATION & CAMERA MATRIX',
+    title: 'Standard vs Pro VOR & 360° Free-Orbit',
     subtitle:
-      'Inspect every incident across 7 synchronized stadium feeds before committing to a call.',
+      'Choose your console tier in the header, then inspect every incident across 7 broadcast angles or free-orbit 3D.',
     icon: <Camera className="w-5 h-5 text-[#00e5ff]" />,
     highlights: [
       {
-        keycap: '1 – 7',
-        label: 'Instant Angle Cuts',
+        keycap: 'STD / PRO',
+        label: 'Standard (Guided) vs Pro VOR Mode',
         detail:
-          'Switch between Main Gantry, Perpendicular Offside Rail, Behind Goal, Low Reverse, Touchline & Spider Cam.',
+          'Standard (Guided) gives you a 4-step workflow rail & plain-English tools. Switch to Pro VOR anytime for full SMPTE timecode, EVS jog wheel, Quad View & 1cm micro-nudge.',
       },
       {
-        keycap: 'D / Q',
-        label: 'Dual 2-Up & Quad 4-Up Sync',
+        keycap: '1 – 7 · D / Q',
+        label: '7 Feeds, Dual 2-Up & Quad 4-Up',
         detail:
-          'Compare two or four angles side-by-side with customizable slot selectors, then click EXPAND to punch up.',
+          'Cut between Main Gantry, Perpendicular Offside Rail, Goal-Line & Spider Cams [1–7], compare Dual [D] / Quad [Q], or toggle 2D Radar [M].',
       },
       {
-        keycap: 'M / F',
-        label: '2D Tactical Radar & Cinema Mode',
+        keycap: 'ORBIT [O]',
+        label: '360° Free-Orbit Camera Inspection',
         detail:
-          'Toggle live 2D pitch FOV cone & player tracking radar [M], or expand to Cinema Focus [F].',
+          'Press [O] to unlock 360° Free-Orbit — drag around players, studs, arms, or the goal line from any angle, and scroll for up to 6.0x optical zoom.',
       },
     ],
-    tip: 'Never judge offside from a wide broadcast angle alone — parallax lies. Always cut to CAM 2 Perpendicular Rail.',
+    tip: 'Never judge offside from an angled broadcast feed alone — parallax lies. Use "Best Angle" or cut to CAM 2 Perpendicular Rail.',
   },
   {
-    badge: 'STEP 02 // EVS & 3D CALIBRATION',
-    title: 'Frame-Accurate EVS Scrubbing & 3D Calibration',
+    badge: 'STEP 02 // EVS SCRUBBING & HAWK-EYE TOOLS',
+    title: 'Frame-Accurate Scrubbing, SAOT & GLT 3D',
     subtitle:
-      'Use broadcast replay transport, timeline event pins, and Hawk-Eye crosshairs for millimeter verdicts.',
+      'Isolate the decisive frame with interactive event pins, crosshairs, 3D skeletons, and Hawk-Eye goal-line replays.',
     icon: <Crosshair className="w-5 h-5 text-[#ffb300]" />,
     highlights: [
       {
         keycap: '0.1x / 1.0x',
-        label: 'Real-Time Intensity vs Slow-Mo',
+        label: 'Real-Time Force vs Slow-Mo Precision',
         detail:
-          'Disciplinary challenges require 1.0x real-time check for force & speed, plus 0.1x / frame-stepping for exact contact.',
+          'Judge red card & penalty intensity at 1.0x real-time first, then step frame-by-frame [← / →] or click PASS / IMP / TCK pins to isolate contact.',
       },
       {
-        keycap: 'EVENT PINS',
-        label: 'Interactive Timeline Markers',
+        keycap: 'K / 2 / 3 / 4',
+        label: 'Pass Frame, Offside Lines & Contact Pin',
         detail:
-          'Click Kick, Impact, Tackle, or APP Phase pins on the EVS track to jump straight to pivotal frames.',
+          'Lock the Pass Frame [K], mark Blue Defender [2] & Red Attacker [3] lines with the 4x Pixel Loupe, or pin exact foul contact [4].',
       },
       {
-        keycap: 'K / 2 / 3',
-        label: 'Kick Point, Offside Lines & SAOT',
+        keycap: 'SAOT / GLT',
+        label: '3D Offside Skeleton & Hawk-Eye GLT 3D',
         detail:
-          'Lock Kick Frame [K], place Blue Defender [2] & Red Attacker [3] lines with the 4x Optical Loupe, or engage SAOT.',
+          'Engage Semi-Automated Offside skeletons, 18-Yard Box Lasers, and Hawk-Eye GLT Virtual Replay for millimeter goal-line clearances.',
       },
     ],
-    tip: 'Scroll the mouse wheel over the 3D pitch for up to 6.0x optical zoom when checking boot-to-ball or arm positions.',
+    tip: 'In Standard (Guided) mode, hit "Jump to Key Frame" and "Best Angle" to lock onto the pivotal moment in one click.',
   },
   {
-    badge: 'STEP 03 // IFAB PROTOCOL & CAREER',
-    title: 'Official VAR Protocol, APP & Career Modes',
+    badge: 'STEP 03 // LIVE WATCH, ACADEMY & PROTOCOL',
+    title: 'IFAB Protocol, Live Match Watch & VAR Academy',
     subtitle:
-      'Deliver accurate PGMOL Key Match Incident rulings across curated reviews, 5-match weekends, and VAR Blitz.',
+      'Deliver accurate rulings across 16 curated cases, real-time Live Match Watch, 60s VAR Academy drills, and Matchday Weekends.',
     icon: <ShieldCheck className="w-5 h-5 text-emerald-400" />,
     highlights: [
       {
         keycap: 'PROTOCOL',
-        label: 'Confirm · Factual Overturn · OFR',
+        label: 'Confirm · Factual Overturn · OFR & APP',
         detail:
-          'Use Factual Overturn for objective offside/byline calls, and Recommend OFR for subjective fouls, handballs & red cards.',
+          'Use Factual Overturn for objective offside/box/goal-line geometry, Recommend OFR for subjective fouls/handballs/DOGSO, and inspect 2-stage APP buildups.',
       },
       {
-        keycap: '2-STAGE APP',
-        label: 'Attacking Possession Phase Checks',
+        keycap: 'LIVE [SPACE]',
+        label: 'Live Match Watch Mode',
         detail:
-          'Multi-phase incidents require checking both Phase 1 buildup and Phase 2 final action before transmitting.',
+          'Monitor continuous match sequences in real time — spot infringements as they unfold and press [Space] to stop play at the exact offence window before reviewing.',
       },
       {
-        keycap: 'CAREER',
-        label: 'Matchday Weekend & VAR Blitz',
+        keycap: 'ACADEMY',
+        label: 'VAR Academy 60s Drills & Matchday Career',
         detail:
-          'Build your PGMOL Observer Rating & Fan Trust across 5-match Matchday Weekends, or launch endless procedural VAR Blitz.',
+          'Earn Gold medals in 60-second VAR Academy drills (Parallax, Force, Box Boundary, Handball), complete 5-match Matchday Weekends, or run endless VAR Blitz.',
       },
     ],
-    tip: 'Fast, accurate checks under 60 seconds preserve stadium Fan Trust and earn Grade A+ on the PGMOL KMI audit.',
+    tip: 'Clean, decisive checks under 60 seconds protect stadium Fan Trust and earn PGMOL Grade A+ on the Observer audit.',
   },
 ];
 
@@ -213,7 +213,7 @@ export const FirstRunTour: React.FC<FirstRunTourProps> = ({
                 key={item.keycap}
                 className="bg-[#06080d] border border-[#1f2b3e] rounded-sm p-2.5 flex items-start gap-3"
               >
-                <span className="px-2 py-1 bg-[#141c2b] border border-cyan-500/40 rounded-[2px] font-mono text-[10px] font-extrabold text-[#00e5ff] shrink-0 min-w-[78px] text-center">
+                <span className="px-2 py-1 bg-[#141c2b] border border-cyan-500/40 rounded-[2px] font-mono text-[10px] font-extrabold text-[#00e5ff] shrink-0 min-w-[88px] text-center">
                   {item.keycap}
                 </span>
                 <div className="min-w-0">

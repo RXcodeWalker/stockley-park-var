@@ -1,9 +1,12 @@
 import React, { MutableRefObject, useEffect, useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { evaluateBallState } from '../engine/poseInterpolator';
 import { PlaybackRefState } from '../types/ui';
 import {
+  BallKeyframe,
   JumbotronStatus,
+  KitStyle,
   PITCH,
   StadiumVerdictState,
   TimelineEvent,
@@ -51,9 +54,30 @@ interface FlashNode {
   burstPeriod: number;
 }
 
-const FLASH_COUNT = 128;
+interface NetMeshBufferData {
+  geometry: THREE.PlaneGeometry;
+  basePos: Float32Array;
+  pinMask: Float32Array;
+}
+
+interface CornerFlagBufferData {
+  geometry: THREE.PlaneGeometry;
+  baseX: Float32Array;
+  baseY: Float32Array;
+}
+
+const FLASH_COUNT = 148;
 const MIST_MAX_COUNT = 400;
 const RAIN_STREAK_COUNT = 460;
+const GRASS_BLADE_COUNT = 3800;
+
+// Bowl geometry constants — straight stands + 4 seamless 90° corner quadrants
+const BOWL_CORNER_X = 46.5;
+const BOWL_CORNER_Z = 26.5;
+const BOWL_INNER_RADIUS = 15.5;
+// Inner perimeter wall lies at |z| = 42.0 (N/S), |x| = 62.0 (E/W)
+const CORNER_SEGMENTS = 14;
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
 function seededRandom(seed: number): () => number {
   let s = seed >>> 0;
@@ -108,18 +132,785 @@ function getStatusAccentHex(status: JumbotronStatus): string {
   }
 }
 
+// ============================================================================
+// Parametric Swept Stadium Bowl Builder (Zero Gaps Across All 4 Stands + Corners)
+// ============================================================================
+
+type Profile2D = ReadonlyArray<readonly [number, number]>;
+
+function pushOrientedQuad(
+  positions: number[],
+  normals: number[],
+  p00: THREE.Vector3,
+  p10: THREE.Vector3,
+  p11: THREE.Vector3,
+  p01: THREE.Vector3,
+  expectedNormal: THREE.Vector3
+): void {
+  const e1 = p10.clone().sub(p00);
+  const e2 = p01.clone().sub(p00);
+  const cross = e1.cross(e2);
+  const dot = cross.dot(expectedNormal);
+  const n = expectedNormal.clone().normalize();
+
+  if (dot >= 0) {
+    positions.push(
+      p00.x, p00.y, p00.z,
+      p10.x, p10.y, p10.z,
+      p11.x, p11.y, p11.z,
+      p00.x, p00.y, p00.z,
+      p11.x, p11.y, p11.z,
+      p01.x, p01.y, p01.z
+    );
+  } else {
+    positions.push(
+      p00.x, p00.y, p00.z,
+      p11.x, p11.y, p11.z,
+      p10.x, p10.y, p10.z,
+      p00.x, p00.y, p00.z,
+      p01.x, p01.y, p01.z,
+      p11.x, p11.y, p11.z
+    );
+  }
+
+  for (let i = 0; i < 6; i++) {
+    normals.push(n.x, n.y, n.z);
+  }
+}
+
+/**
+ * Sweeps a 2D cross-section profile [(d, y), ...] continuously around the entire
+ * stadium perimeter: 4 straight stands + 4 corner 90-degree quadrants.
+ * `d` is radial distance outward from the inner bowl boundary.
+ */
+function buildFullStadiumRingGeometry(profile: Profile2D): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+
+  const corners: Array<{
+    cx: number;
+    cz: number;
+    thetaStart: number;
+    thetaEnd: number;
+  }> = [
+    { cx: BOWL_CORNER_X, cz: BOWL_CORNER_Z, thetaStart: 0, thetaEnd: Math.PI * 0.5 },
+    { cx: -BOWL_CORNER_X, cz: BOWL_CORNER_Z, thetaStart: Math.PI * 0.5, thetaEnd: Math.PI },
+    { cx: -BOWL_CORNER_X, cz: -BOWL_CORNER_Z, thetaStart: Math.PI, thetaEnd: Math.PI * 1.5 },
+    { cx: BOWL_CORNER_X, cz: -BOWL_CORNER_Z, thetaStart: Math.PI * 1.5, thetaEnd: Math.PI * 2 },
+  ];
+
+  // Ordered ring of spine slices (each slice has origin (ox, oz) and outward unit normal (nx, nz))
+  interface RingSlice {
+    ox: number;
+    oz: number;
+    nx: number;
+    nz: number;
+  }
+
+  const slices: RingSlice[] = [];
+
+  // East straight (+X): z from -BOWL_CORNER_Z to +BOWL_CORNER_Z
+  slices.push({ ox: BOWL_CORNER_X + BOWL_INNER_RADIUS, oz: -BOWL_CORNER_Z, nx: 1, nz: 0 });
+  slices.push({ ox: BOWL_CORNER_X + BOWL_INNER_RADIUS, oz: BOWL_CORNER_Z, nx: 1, nz: 0 });
+
+  // SE Corner (0 -> PI/2)
+  for (let i = 1; i <= CORNER_SEGMENTS; i++) {
+    const theta = corners[0].thetaStart + (i / CORNER_SEGMENTS) * (corners[0].thetaEnd - corners[0].thetaStart);
+    const nx = Math.cos(theta);
+    const nz = Math.sin(theta);
+    slices.push({
+      ox: corners[0].cx + BOWL_INNER_RADIUS * nx,
+      oz: corners[0].cz + BOWL_INNER_RADIUS * nz,
+      nx,
+      nz,
+    });
+  }
+
+  // South straight (+Z): x from +BOWL_CORNER_X to -BOWL_CORNER_X
+  slices.push({ ox: -BOWL_CORNER_X, oz: BOWL_CORNER_Z + BOWL_INNER_RADIUS, nx: 0, nz: 1 });
+
+  // SW Corner (PI/2 -> PI)
+  for (let i = 1; i <= CORNER_SEGMENTS; i++) {
+    const theta = corners[1].thetaStart + (i / CORNER_SEGMENTS) * (corners[1].thetaEnd - corners[1].thetaStart);
+    const nx = Math.cos(theta);
+    const nz = Math.sin(theta);
+    slices.push({
+      ox: corners[1].cx + BOWL_INNER_RADIUS * nx,
+      oz: corners[1].cz + BOWL_INNER_RADIUS * nz,
+      nx,
+      nz,
+    });
+  }
+
+  // West straight (-X): z from +BOWL_CORNER_Z to -BOWL_CORNER_Z
+  slices.push({ ox: -(BOWL_CORNER_X + BOWL_INNER_RADIUS), oz: -BOWL_CORNER_Z, nx: -1, nz: 0 });
+
+  // NW Corner (PI -> 3PI/2)
+  for (let i = 1; i <= CORNER_SEGMENTS; i++) {
+    const theta = corners[2].thetaStart + (i / CORNER_SEGMENTS) * (corners[2].thetaEnd - corners[2].thetaStart);
+    const nx = Math.cos(theta);
+    const nz = Math.sin(theta);
+    slices.push({
+      ox: corners[2].cx + BOWL_INNER_RADIUS * nx,
+      oz: corners[2].cz + BOWL_INNER_RADIUS * nz,
+      nx,
+      nz,
+    });
+  }
+
+  // North straight (-Z): x from -BOWL_CORNER_X to +BOWL_CORNER_X
+  slices.push({ ox: BOWL_CORNER_X, oz: -(BOWL_CORNER_Z + BOWL_INNER_RADIUS), nx: 0, nz: -1 });
+
+  // NE Corner (3PI/2 -> 2PI)
+  for (let i = 1; i <= CORNER_SEGMENTS; i++) {
+    const theta = corners[3].thetaStart + (i / CORNER_SEGMENTS) * (corners[3].thetaEnd - corners[3].thetaStart);
+    const nx = Math.cos(theta);
+    const nz = Math.sin(theta);
+    slices.push({
+      ox: corners[3].cx + BOWL_INNER_RADIUS * nx,
+      oz: corners[3].cz + BOWL_INNER_RADIUS * nz,
+      nx,
+      nz,
+    });
+  }
+
+  const p00 = new THREE.Vector3();
+  const p10 = new THREE.Vector3();
+  const p11 = new THREE.Vector3();
+  const p01 = new THREE.Vector3();
+  const expectedN = new THREE.Vector3();
+
+  for (let s = 0; s < slices.length - 1; s++) {
+    const a = slices[s];
+    const b = slices[s + 1];
+    // Skip zero-length seam slices
+    if (Math.hypot(b.ox - a.ox, b.oz - a.oz) < 1e-4 && Math.hypot(b.nx - a.nx, b.nz - a.nz) < 1e-4) {
+      continue;
+    }
+
+    const midNx = (a.nx + b.nx) * 0.5;
+    const midNz = (a.nz + b.nz) * 0.5;
+    const invLen = 1 / Math.max(1e-5, Math.hypot(midNx, midNz));
+    const avgNx = midNx * invLen;
+    const avgNz = midNz * invLen;
+
+    for (let p = 0; p < profile.length - 1; p++) {
+      const [d0, y0] = profile[p];
+      const [d1, y1] = profile[p + 1];
+      const dr = d1 - d0;
+      const dy = y1 - y0;
+      if (Math.hypot(dr, dy) < 1e-5) continue;
+
+      // 2D tangent (dr, dy) -> inward/upward normal (-dy, dr)
+      const nr = -dy;
+      const ny = dr;
+
+      p00.set(a.ox + a.nx * d0, y0, a.oz + a.nz * d0);
+      p10.set(b.ox + b.nx * d0, y0, b.oz + b.nz * d0);
+      p11.set(b.ox + b.nx * d1, y1, b.oz + b.nz * d1);
+      p01.set(a.ox + a.nx * d1, y1, a.oz + a.nz * d1);
+
+      expectedN.set(avgNx * nr, ny, avgNz * nr);
+      pushOrientedQuad(positions, normals, p00, p10, p11, p01, expectedN);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  return geo;
+}
+
+function createBowlConcreteGeometry(): THREE.BufferGeometry {
+  const profile: Array<[number, number]> = [[0, 0], [0, 1.78], [0.45, 1.78]];
+
+  // Lower Seating Tier: 9 terraced concrete steps (d: 0.45 -> 10.35, y: 1.78 -> 8.62)
+  let d = 0.45;
+  let y = 1.78;
+  for (let i = 0; i < 9; i++) {
+    y += 0.76;
+    profile.push([d, y]);
+    d += 1.1;
+    profile.push([d, y]);
+  }
+
+  // Mid Concourse & Upper Tier Cantilever Lip (d: 10.35 -> 11.4, y: 8.62 -> 10.95)
+  profile.push([11.8, 8.62], [11.8, 10.35], [10.8, 10.35], [10.8, 10.95]);
+
+  // Upper Seating Tier: 9 steeper terraced steps (d: 10.8 -> 21.6, y: 10.95 -> 19.95)
+  d = 10.8;
+  y = 10.95;
+  for (let i = 0; i < 9; i++) {
+    y += 1.0;
+    profile.push([d, y]);
+    d += 1.2;
+    profile.push([d, y]);
+  }
+
+  // Upper Concourse + Rear Perimeter Wall + Exterior Facade Enclosure Down to Ground
+  profile.push([23.3, 19.95], [23.3, 25.55], [23.75, 25.55], [23.75, 0]);
+  return buildFullStadiumRingGeometry(profile);
+}
+
+function createRoofCanopyGeometry(): THREE.BufferGeometry {
+  // Swept canopy deck: underside soffit -> inner lip -> top deck -> outer fascia
+  const profile: Profile2D = [
+    [23.9, 25.65],
+    [3.8, 23.62],
+    [3.8, 24.08],
+    [24.0, 26.25],
+    [23.9, 25.65],
+  ];
+  return buildFullStadiumRingGeometry(profile);
+}
+
+function createFasciaRibbonGeometry(): THREE.BufferGeometry {
+  const profile: Profile2D = [
+    [10.75, 9.25],
+    [10.75, 10.12],
+    [11.05, 10.12],
+    [11.05, 9.25],
+  ];
+  return buildFullStadiumRingGeometry(profile);
+}
+
+function createCatwalkBeamGeometry(): THREE.BufferGeometry {
+  // Suspended structural walkway beam hanging beneath roof cantilever
+  const profile: Profile2D = [
+    [4.85, 22.02],
+    [4.85, 22.38],
+    [6.02, 22.38],
+    [6.02, 22.02],
+    [4.85, 22.02],
+  ];
+  return buildFullStadiumRingGeometry(profile);
+}
+
+function createCatwalkLedStripGeometry(): THREE.BufferGeometry {
+  const profile: Profile2D = [
+    [4.77, 22.06],
+    [4.77, 22.28],
+    [4.87, 22.28],
+    [4.87, 22.06],
+    [4.77, 22.06],
+  ];
+  return buildFullStadiumRingGeometry(profile);
+}
+
+function buildRoofTrussMatrices(): THREE.Matrix4[] {
+  const matrices: THREE.Matrix4[] = [];
+  const pA = new THREE.Vector3();
+  const pB = new THREE.Vector3();
+  const dir = new THREE.Vector3();
+  const mid = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
+
+  const addBeam = (
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    w: number,
+    h: number
+  ): void => {
+    pA.set(ax, ay, az);
+    pB.set(bx, by, bz);
+    dir.subVectors(pB, pA);
+    const len = dir.length();
+    if (len < 1e-4) return;
+    dir.multiplyScalar(1 / len);
+    mid.addVectors(pA, pB).multiplyScalar(0.5);
+    quat.setFromUnitVectors(Y_AXIS, dir);
+    scale.set(w, len, h);
+    const m = new THREE.Matrix4().compose(mid, quat, scale);
+    matrices.push(m);
+  };
+
+  interface TrussAnchor {
+    ox: number;
+    oz: number;
+    nx: number;
+    nz: number;
+  }
+
+  const anchors: TrussAnchor[] = [];
+  const dInner = 4.05;
+  const dOuter = 23.45;
+  const topYInner = 23.58;
+  const topYOuter = 25.56;
+  const botYInner = 23.22;
+  const botYOuter = 22.42;
+  const bays = 6;
+
+  // North & South straight trusses (x = -40..+40 every 10m)
+  for (const sideZ of [-1, 1] as const) {
+    for (let x = -40; x <= 40; x += 10) {
+      anchors.push({
+        ox: x,
+        oz: sideZ * (BOWL_CORNER_Z + BOWL_INNER_RADIUS),
+        nx: 0,
+        nz: sideZ,
+      });
+    }
+  }
+
+  // East & West straight trusses (z = -20..+20 every 10m)
+  for (const sideX of [-1, 1] as const) {
+    for (let z = -20; z <= 20; z += 10) {
+      anchors.push({
+        ox: sideX * (BOWL_CORNER_X + BOWL_INNER_RADIUS),
+        oz: z,
+        nx: sideX,
+        nz: 0,
+      });
+    }
+  }
+
+  // 4 Corner radial trusses (3 per quadrant: 22.5°, 45°, 67.5°)
+  const cornerDefs = [
+    { cx: BOWL_CORNER_X, cz: BOWL_CORNER_Z, start: 0 },
+    { cx: -BOWL_CORNER_X, cz: BOWL_CORNER_Z, start: Math.PI * 0.5 },
+    { cx: -BOWL_CORNER_X, cz: -BOWL_CORNER_Z, start: Math.PI },
+    { cx: BOWL_CORNER_X, cz: -BOWL_CORNER_Z, start: Math.PI * 1.5 },
+  ];
+  for (const c of cornerDefs) {
+    for (let k = 1; k <= 3; k++) {
+      const th = c.start + (k / 4) * (Math.PI * 0.5);
+      const nx = Math.cos(th);
+      const nz = Math.sin(th);
+      anchors.push({
+        ox: c.cx + BOWL_INNER_RADIUS * nx,
+        oz: c.cz + BOWL_INNER_RADIUS * nz,
+        nx,
+        nz,
+      });
+    }
+  }
+
+  for (const a of anchors) {
+    // Top chord
+    const tx0 = a.ox + a.nx * dInner;
+    const tz0 = a.oz + a.nz * dInner;
+    const tx1 = a.ox + a.nx * dOuter;
+    const tz1 = a.oz + a.nz * dOuter;
+    addBeam(tx0, topYInner, tz0, tx1, topYOuter, tz1, 0.34, 0.34);
+
+    // Bottom tapered chord
+    addBeam(tx0, botYInner, tz0, tx1, botYOuter, tz1, 0.3, 0.3);
+
+    // Rear structural steel pylon anchor column
+    const rx = a.ox + a.nx * 23.0;
+    const rz = a.oz + a.nz * 23.0;
+    addBeam(rx, 19.6, rz, rx, 25.55, rz, 0.44, 0.44);
+
+    // Catwalk vertical suspension hanger rod at d = 5.4
+    const hx = a.ox + a.nx * 5.4;
+    const hz = a.oz + a.nz * 5.4;
+    addBeam(hx, 22.34, hz, hx, 23.38, hz, 0.11, 0.11);
+
+    // Warren diagonal web struts + vertical posts
+    for (let b = 0; b < bays; b++) {
+      const f0 = b / bays;
+      const f1 = (b + 1) / bays;
+      const d0 = dInner + (dOuter - dInner) * f0;
+      const d1 = dInner + (dOuter - dInner) * f1;
+      const ty0 = topYInner + (topYOuter - topYInner) * f0;
+      const ty1 = topYInner + (topYOuter - topYInner) * f1;
+      const by0 = botYInner + (botYOuter - botYInner) * f0;
+      const by1 = botYInner + (botYOuter - botYInner) * f1;
+
+      const x0 = a.ox + a.nx * d0;
+      const z0 = a.oz + a.nz * d0;
+      const x1 = a.ox + a.nx * d1;
+      const z1 = a.oz + a.nz * d1;
+
+      if (b % 2 === 0) {
+        addBeam(x0, by0, z0, x1, ty1, z1, 0.16, 0.16);
+      } else {
+        addBeam(x0, ty0, z0, x1, by1, z1, 0.16, 0.16);
+      }
+      addBeam(x1, by1, z1, x1, ty1, z1, 0.14, 0.14);
+    }
+  }
+
+  // Perimeter ring purlin trusses (inner ring d=4.2, mid ring d=13.6, outer ring d=23.1)
+  const ringSpine: Array<{ ox: number; oz: number; nx: number; nz: number }> = [];
+  ringSpine.push({ ox: BOWL_CORNER_X + BOWL_INNER_RADIUS, oz: -BOWL_CORNER_Z, nx: 1, nz: 0 });
+  ringSpine.push({ ox: BOWL_CORNER_X + BOWL_INNER_RADIUS, oz: BOWL_CORNER_Z, nx: 1, nz: 0 });
+  for (let i = 1; i <= 8; i++) {
+    const th = (i / 8) * Math.PI * 0.5;
+    ringSpine.push({
+      ox: BOWL_CORNER_X + BOWL_INNER_RADIUS * Math.cos(th),
+      oz: BOWL_CORNER_Z + BOWL_INNER_RADIUS * Math.sin(th),
+      nx: Math.cos(th),
+      nz: Math.sin(th),
+    });
+  }
+  ringSpine.push({ ox: -BOWL_CORNER_X, oz: BOWL_CORNER_Z + BOWL_INNER_RADIUS, nx: 0, nz: 1 });
+  for (let i = 1; i <= 8; i++) {
+    const th = Math.PI * 0.5 + (i / 8) * Math.PI * 0.5;
+    ringSpine.push({
+      ox: -BOWL_CORNER_X + BOWL_INNER_RADIUS * Math.cos(th),
+      oz: BOWL_CORNER_Z + BOWL_INNER_RADIUS * Math.sin(th),
+      nx: Math.cos(th),
+      nz: Math.sin(th),
+    });
+  }
+  ringSpine.push({ ox: -(BOWL_CORNER_X + BOWL_INNER_RADIUS), oz: -BOWL_CORNER_Z, nx: -1, nz: 0 });
+  for (let i = 1; i <= 8; i++) {
+    const th = Math.PI + (i / 8) * Math.PI * 0.5;
+    ringSpine.push({
+      ox: -BOWL_CORNER_X + BOWL_INNER_RADIUS * Math.cos(th),
+      oz: -BOWL_CORNER_Z + BOWL_INNER_RADIUS * Math.sin(th),
+      nx: Math.cos(th),
+      nz: Math.sin(th),
+    });
+  }
+  ringSpine.push({ ox: BOWL_CORNER_X, oz: -(BOWL_CORNER_Z + BOWL_INNER_RADIUS), nx: 0, nz: -1 });
+  for (let i = 1; i <= 8; i++) {
+    const th = Math.PI * 1.5 + (i / 8) * Math.PI * 0.5;
+    ringSpine.push({
+      ox: BOWL_CORNER_X + BOWL_INNER_RADIUS * Math.cos(th),
+      oz: -BOWL_CORNER_Z + BOWL_INNER_RADIUS * Math.sin(th),
+      nx: Math.cos(th),
+      nz: Math.sin(th),
+    });
+  }
+
+  const ringChords: Array<[number, number, number]> = [
+    [4.15, 23.35, 0.28],
+    [13.6, 24.15, 0.24],
+    [23.0, 25.15, 0.28],
+  ];
+
+  for (const [rd, ry, thick] of ringChords) {
+    for (let i = 0; i < ringSpine.length - 1; i++) {
+      const s0 = ringSpine[i];
+      const s1 = ringSpine[i + 1];
+      addBeam(
+        s0.ox + s0.nx * rd,
+        ry,
+        s0.oz + s0.nz * rd,
+        s1.ox + s1.nx * rd,
+        ry,
+        s1.oz + s1.nz * rd,
+        thick,
+        thick
+      );
+    }
+  }
+
+  return matrices;
+}
+
+// ============================================================================
+// Tapered 3D Grass Blade Geometry (Zero CastShadow, GPU Wind Sway)
+// ============================================================================
+
+function createTaperedGrassBladeGeometry(): THREE.BufferGeometry {
+  // 2-segment tapered blade curved subtly forward; pivot strictly at y = 0
+  const positions = new Float32Array([
+    // Lower quad
+    -0.011, 0.0, 0.0,
+    0.011, 0.0, 0.0,
+    0.007, 0.032, 0.004,
+    -0.007, 0.032, 0.004,
+    // Upper tip triangle
+    0.0, 0.062, 0.014,
+  ]);
+  const normals = new Float32Array([
+    0, 0.2, 0.98,
+    0, 0.2, 0.98,
+    0, 0.35, 0.94,
+    0, 0.35, 0.94,
+    0, 0.55, 0.83,
+  ]);
+  const indices = [0, 1, 2, 0, 2, 3, 3, 2, 4];
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+function isNearPitchWhiteLine(x: number, z: number): boolean {
+  const absX = Math.abs(x);
+  const absZ = Math.abs(z);
+  // Touchlines, goal lines & halfway line
+  if (absX > PITCH.HALF_LENGTH - 0.24 || absZ > PITCH.HALF_WIDTH - 0.24) return true;
+  if (absX < 0.24) return true;
+  // Center circle & spot
+  const distCenter = Math.hypot(x, z);
+  if (Math.abs(distCenter - 9.15) < 0.24 || distCenter < 0.45) return true;
+  // Penalty areas & 6-yard boxes
+  if (Math.abs(absX - PITCH.RIGHT_BOX_LINE_X) < 0.24 && absZ < PITCH.RIGHT_BOX_HALF_Z + 0.24) {
+    return true;
+  }
+  if (absX > PITCH.RIGHT_BOX_LINE_X - 0.2 && Math.abs(absZ - PITCH.RIGHT_BOX_HALF_Z) < 0.24) {
+    return true;
+  }
+  if (Math.abs(absX - PITCH.RIGHT_SIX_YARD_X) < 0.24 && absZ < PITCH.RIGHT_SIX_YARD_HALF_Z + 0.24) {
+    return true;
+  }
+  if (absX > PITCH.RIGHT_SIX_YARD_X - 0.2 && Math.abs(absZ - PITCH.RIGHT_SIX_YARD_HALF_Z) < 0.24) {
+    return true;
+  }
+  // Penalty spots
+  if (Math.hypot(absX - PITCH.RIGHT_PENALTY_SPOT_X, absZ) < 0.45) return true;
+  // Worn goalmouth mud patch
+  if (Math.hypot((absX - 51.3) * 0.8, absZ * 0.42) < 1.9) return true;
+  return false;
+}
+
+// ============================================================================
+// Deformable 3D Goal Structure (24x12 Back Net, 12x12 Side/Top Nets)
+// ============================================================================
+
+function buildNetMeshBuffer(w: number, h: number, segW: number, segH: number): NetMeshBufferData {
+  const geometry = new THREE.PlaneGeometry(w, h, segW, segH);
+  const posAttr = geometry.attributes.position as THREE.BufferAttribute;
+  const basePos = new Float32Array(posAttr.array as Float32Array);
+  const pinMask = new Float32Array(posAttr.count);
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const x = basePos[i * 3];
+    const y = basePos[i * 3 + 1];
+    const u = Math.max(0, Math.min(1, (x + w * 0.5) / w));
+    const v = Math.max(0, Math.min(1, (y + h * 0.5) / h));
+    const mask = Math.sin(u * Math.PI) * Math.sin(v * Math.PI);
+    pinMask[i] = Math.pow(Math.max(0, mask), 0.65);
+  }
+
+  return { geometry, basePos, pinMask };
+}
+
+function resetNetGeometry(buf: NetMeshBufferData): void {
+  const posAttr = buf.geometry.attributes.position as THREE.BufferAttribute;
+  const arr = posAttr.array as Float32Array;
+  arr.set(buf.basePos);
+  posAttr.needsUpdate = true;
+  buf.geometry.computeVertexNormals();
+}
+
 const GoalStructure: React.FC<{
   side: 1 | -1;
   netTexture: THREE.CanvasTexture;
-}> = React.memo(({ side, netTexture }) => {
+  ballKeyframes: BallKeyframe[];
+  playbackRef?: MutableRefObject<PlaybackRefState>;
+}> = React.memo(({ side, netTexture, ballKeyframes, playbackRef }) => {
   const xLine = side * PITCH.HALF_LENGTH; // ±52.5
   const xBack = side * (PITCH.HALF_LENGTH + 2.2); // ±54.7
-  const xMid = (xLine + xBack) * 0.5;
+  const xMid = (xLine + xBack) * 0.5; // ±53.6
   const hw = PITCH.GOAL_HALF_WIDTH; // 3.66
   const h = PITCH.GOAL_HEIGHT; // 2.44
   const postRadius = 0.06;
   const depth = 2.2;
-  const dirToBack = side; // +1 for right goal, -1 for left goal
+  const dirToBack = side;
+
+  const backBuf = useMemo(() => buildNetMeshBuffer(hw * 2, h, 24, 12), [hw, h]);
+  const topBuf = useMemo(() => buildNetMeshBuffer(depth, hw * 2, 12, 12), [depth, hw]);
+  const sideNegBuf = useMemo(() => buildNetMeshBuffer(depth, h, 12, 12), [depth, h]);
+  const sidePosBuf = useMemo(() => buildNetMeshBuffer(depth, h, 12, 12), [depth, h]);
+
+  useEffect(() => {
+    return () => {
+      backBuf.geometry.dispose();
+      topBuf.geometry.dispose();
+      sideNegBuf.geometry.dispose();
+      sidePosBuf.geometry.dispose();
+    };
+  }, [backBuf, topBuf, sideNegBuf, sidePosBuf]);
+
+  const netStateRef = useRef({
+    amp: 0,
+    backProx: 0,
+    topProx: 0,
+    sideNegProx: 0,
+    sidePosProx: 0,
+    impactX: xBack,
+    impactY: 1.1,
+    impactZ: 0,
+    wavePhase: 0,
+    isDirty: false,
+  });
+
+  useFrame((_, delta) => {
+    const dt = Math.min(0.05, Math.max(0.001, delta));
+    const pbTime = playbackRef?.current.timeSec ?? -1;
+    const ns = netStateRef.current;
+
+    let inThisGoalNet = false;
+    let bx = 0;
+    let by = 0;
+    let bz = 0;
+
+    if (pbTime >= 0 && ballKeyframes.length > 0) {
+      const ball = evaluateBallState(ballKeyframes, pbTime);
+      bx = ball.pos[0];
+      by = ball.pos[1];
+      bz = ball.pos[2];
+      const sideMatch = side === 1 ? bx > PITCH.HALF_LENGTH : bx < -PITCH.HALF_LENGTH;
+      if (sideMatch && Math.abs(bz) <= 3.7 && by <= 2.46) {
+        inThisGoalNet = true;
+      }
+    }
+
+    if (inThisGoalNet) {
+      const penDepth = Math.abs(bx) - PITCH.HALF_LENGTH;
+      const curBackProx = THREE.MathUtils.clamp((penDepth - 0.25) / 1.45, 0.32, 1.0);
+      const curTopProx = by > 1.55 ? THREE.MathUtils.clamp((by - 1.55) / 0.89, 0, 1) : 0;
+      const curSideNegProx = bz < -2.35 ? THREE.MathUtils.clamp((Math.abs(bz) - 2.35) / 1.35, 0, 1) : 0;
+      const curSidePosProx = bz > 2.35 ? THREE.MathUtils.clamp((Math.abs(bz) - 2.35) / 1.35, 0, 1) : 0;
+
+      ns.impactX = bx;
+      ns.impactY = by;
+      ns.impactZ = bz;
+      ns.backProx += (curBackProx - ns.backProx) * 0.35;
+      ns.topProx += (curTopProx - ns.topProx) * 0.35;
+      ns.sideNegProx += (curSideNegProx - ns.sideNegProx) * 0.35;
+      ns.sidePosProx += (curSidePosProx - ns.sidePosProx) * 0.35;
+      const targetAmp = 0.42 + curBackProx * 0.58;
+      ns.amp += (targetAmp - ns.amp) * 0.42;
+      ns.wavePhase = pbTime * 19.0;
+    } else {
+      const decay = Math.exp(-dt * 3.4);
+      ns.amp *= decay;
+      ns.backProx *= decay;
+      ns.topProx *= decay;
+      ns.sideNegProx *= decay;
+      ns.sidePosProx *= decay;
+      ns.wavePhase += dt * 15.0;
+    }
+
+    if (ns.amp < 0.002) {
+      if (ns.isDirty) {
+        resetNetGeometry(backBuf);
+        resetNetGeometry(topBuf);
+        resetNetGeometry(sideNegBuf);
+        resetNetGeometry(sidePosBuf);
+        ns.isDirty = false;
+      }
+      return;
+    }
+
+    ns.isDirty = true;
+    const amp = ns.amp;
+    const phase = ns.wavePhase;
+    const ix = ns.impactX;
+    const iy = ns.impactY;
+    const iz = ns.impactZ;
+
+    // 1. Deform Back Net (local +X -> -Z, local +Y -> +Y, local +Z -> +X)
+    {
+      const posAttr = backBuf.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      const base = backBuf.basePos;
+      const pin = backBuf.pinMask;
+      const count = posAttr.count;
+      const backStrength = ns.backProx;
+
+      for (let i = 0; i < count; i++) {
+        const lx = base[i * 3];
+        const ly = base[i * 3 + 1];
+        const worldZ = -lx;
+        const worldY = h * 0.5 + ly;
+        const dist = Math.hypot(worldZ - iz, worldY - iy);
+        const pocket = Math.exp(-dist * dist * 1.45) * 0.36 * backStrength;
+        const ripple = Math.sin(dist * 5.8 - phase) * Math.exp(-dist * 0.72) * 0.115 * amp;
+        arr[i * 3 + 2] = side * pin[i] * (pocket + ripple);
+      }
+      posAttr.needsUpdate = true;
+      backBuf.geometry.computeVertexNormals();
+    }
+
+    // 2. Deform Top Roof Net (local +X -> +X, local +Y -> +Z, local +Z -> -Y)
+    {
+      const posAttr = topBuf.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      const base = topBuf.basePos;
+      const pin = topBuf.pinMask;
+      const count = posAttr.count;
+      const topStrength = ns.topProx;
+
+      for (let i = 0; i < count; i++) {
+        const lx = base[i * 3];
+        const ly = base[i * 3 + 1];
+        const worldX = xMid + lx;
+        const worldZ = ly;
+        const dist = Math.hypot(worldX - ix, worldZ - iz);
+        const pocket = Math.exp(-dist * dist * 1.6) * 0.24 * topStrength;
+        const ripple =
+          Math.sin(dist * 6.0 - phase) *
+          Math.exp(-dist * 0.8) *
+          0.08 *
+          amp *
+          (0.35 + 0.65 * topStrength);
+        arr[i * 3 + 2] = -pin[i] * (pocket + ripple);
+      }
+      posAttr.needsUpdate = true;
+      topBuf.geometry.computeVertexNormals();
+    }
+
+    // 3. Deform Negative-Z Side Net (local +X -> +X, local +Y -> +Y, local +Z -> +Z)
+    {
+      const posAttr = sideNegBuf.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      const base = sideNegBuf.basePos;
+      const pin = sideNegBuf.pinMask;
+      const count = posAttr.count;
+      const sStrength = ns.sideNegProx;
+
+      for (let i = 0; i < count; i++) {
+        const lx = base[i * 3];
+        const ly = base[i * 3 + 1];
+        const worldX = xMid + lx;
+        const worldY = h * 0.5 + ly;
+        const dist = Math.hypot(worldX - ix, worldY - iy);
+        const pocket = Math.exp(-dist * dist * 1.6) * 0.24 * sStrength;
+        const ripple =
+          Math.sin(dist * 6.0 - phase) *
+          Math.exp(-dist * 0.8) *
+          0.085 *
+          amp *
+          (0.3 + 0.7 * sStrength);
+        arr[i * 3 + 2] = -pin[i] * (pocket + ripple);
+      }
+      posAttr.needsUpdate = true;
+      sideNegBuf.geometry.computeVertexNormals();
+    }
+
+    // 4. Deform Positive-Z Side Net (local +X -> +X, local +Y -> +Y, local +Z -> +Z)
+    {
+      const posAttr = sidePosBuf.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      const base = sidePosBuf.basePos;
+      const pin = sidePosBuf.pinMask;
+      const count = posAttr.count;
+      const sStrength = ns.sidePosProx;
+
+      for (let i = 0; i < count; i++) {
+        const lx = base[i * 3];
+        const ly = base[i * 3 + 1];
+        const worldX = xMid + lx;
+        const worldY = h * 0.5 + ly;
+        const dist = Math.hypot(worldX - ix, worldY - iy);
+        const pocket = Math.exp(-dist * dist * 1.6) * 0.24 * sStrength;
+        const ripple =
+          Math.sin(dist * 6.0 - phase) *
+          Math.exp(-dist * 0.8) *
+          0.085 *
+          amp *
+          (0.3 + 0.7 * sStrength);
+        arr[i * 3 + 2] = pin[i] * (pocket + ripple);
+      }
+      posAttr.needsUpdate = true;
+      sidePosBuf.geometry.computeVertexNormals();
+    }
+  });
 
   return (
     <group name={side === 1 ? 'goal_right' : 'goal_left'}>
@@ -156,17 +947,17 @@ const GoalStructure: React.FC<{
       </mesh>
       {([-hw, hw] as const).map((zPos) => (
         <group key={zPos}>
-          {/* Side base bar */}
           <mesh position={[xMid, 0.03, zPos]} rotation={[0, 0, Math.PI * 0.5]}>
             <cylinderGeometry args={[0.028, 0.028, depth, 10]} />
             <meshStandardMaterial color="#cbd5e1" metalness={0.4} roughness={0.35} />
           </mesh>
-          {/* Top roof support bar */}
-          <mesh position={[xMid, h - 0.06, zPos]} rotation={[0, 0, Math.PI * 0.5 + dirToBack * 0.05]}>
+          <mesh
+            position={[xMid, h - 0.06, zPos]}
+            rotation={[0, 0, Math.PI * 0.5 + dirToBack * 0.05]}
+          >
             <cylinderGeometry args={[0.028, 0.028, depth, 10]} />
             <meshStandardMaterial color="#cbd5e1" metalness={0.4} roughness={0.35} />
           </mesh>
-          {/* Rear vertical stanchion */}
           <mesh position={[xBack, (h - 0.12) * 0.5, zPos]}>
             <cylinderGeometry args={[0.028, 0.028, h - 0.12, 10]} />
             <meshStandardMaterial color="#cbd5e1" metalness={0.4} roughness={0.35} />
@@ -174,53 +965,71 @@ const GoalStructure: React.FC<{
         </group>
       ))}
 
-      {/* Back Net */}
-      <mesh position={[xBack, h * 0.5, 0]} rotation={[0, Math.PI * 0.5, 0]}>
-        <planeGeometry args={[hw * 2, h]} />
+      {/* Deformable Subdivided Back Net (24x12) */}
+      <mesh
+        geometry={backBuf.geometry}
+        position={[xBack, h * 0.5, 0]}
+        rotation={[0, Math.PI * 0.5, 0]}
+      >
         <meshStandardMaterial
           map={netTexture}
           transparent
-          opacity={0.78}
+          opacity={0.8}
           alphaTest={0.08}
           side={THREE.DoubleSide}
           depthWrite={false}
-          roughness={0.7}
+          roughness={0.68}
         />
       </mesh>
 
-      {/* Top Roof Net */}
-      <mesh position={[xMid, h - 0.04, 0]} rotation={[Math.PI * 0.5, 0, 0]}>
-        <planeGeometry args={[depth, hw * 2]} />
+      {/* Deformable Subdivided Top Roof Net (12x12) */}
+      <mesh
+        geometry={topBuf.geometry}
+        position={[xMid, h - 0.04, 0]}
+        rotation={[Math.PI * 0.5, 0, 0]}
+      >
         <meshStandardMaterial
           map={netTexture}
           transparent
-          opacity={0.72}
+          opacity={0.74}
           alphaTest={0.08}
           side={THREE.DoubleSide}
           depthWrite={false}
-          roughness={0.7}
+          roughness={0.68}
         />
       </mesh>
 
-      {/* Side Nets */}
-      {([-hw, hw] as const).map((zPos) => (
-        <mesh key={`net_${zPos}`} position={[xMid, h * 0.5, zPos]}>
-          <planeGeometry args={[depth, h]} />
-          <meshStandardMaterial
-            map={netTexture}
-            transparent
-            opacity={0.72}
-            alphaTest={0.08}
-            side={THREE.DoubleSide}
-            depthWrite={false}
-            roughness={0.7}
-          />
-        </mesh>
-      ))}
+      {/* Deformable Subdivided Side Nets (12x12) */}
+      <mesh geometry={sideNegBuf.geometry} position={[xMid, h * 0.5, -hw]}>
+        <meshStandardMaterial
+          map={netTexture}
+          transparent
+          opacity={0.74}
+          alphaTest={0.08}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+          roughness={0.68}
+        />
+      </mesh>
+      <mesh geometry={sidePosBuf.geometry} position={[xMid, h * 0.5, hw]}>
+        <meshStandardMaterial
+          map={netTexture}
+          transparent
+          opacity={0.74}
+          alphaTest={0.08}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+          roughness={0.68}
+        />
+      </mesh>
     </group>
   );
 });
 GoalStructure.displayName = 'GoalStructure';
+
+// ============================================================================
+// Camera-Angle-Responsive Floodlight Pylon
+// ============================================================================
 
 const FloodlightPylon: React.FC<{
   position: [number, number, number];
@@ -228,24 +1037,26 @@ const FloodlightPylon: React.FC<{
   flareTexture: THREE.CanvasTexture;
 }> = React.memo(({ position, aimAt, flareTexture }) => {
   const [px, , pz] = position;
-  const towerHeight = 35;
+  const towerHeight = 38;
+  const coneMatRef = useRef<THREE.MeshBasicMaterial>(null);
+
   const headPos = useMemo(() => new THREE.Vector3(px, towerHeight, pz), [px, pz]);
   const targetVec = useMemo(() => new THREE.Vector3(...aimAt), [aimAt]);
+  const scratchToCam = useMemo(() => new THREE.Vector3(), []);
   const outerFlareColor = useMemo(() => new THREE.Color().setRGB(0.85, 1.85, 2.8), []);
   const coreFlareColor = useMemo(() => new THREE.Color().setRGB(1.8, 2.5, 3.4), []);
 
-  const { yawAngle, pitchAngle, coneLength, conePos, coneQuat } = useMemo(() => {
+  const { yawAngle, pitchAngle, coneLength, conePos, coneQuat, coneAxis } = useMemo(() => {
     const dir = targetVec.clone().sub(headPos);
     const len = dir.length();
     const yaw = Math.atan2(-pz, -px);
     const horizontalDist = Math.hypot(dir.x, dir.z);
     const pitch = Math.atan2(-dir.y, horizontalDist);
 
-    const coneLen = Math.min(len * 0.85, 58);
+    const coneLen = Math.min(len * 0.84, 62);
     const dirNorm = dir.clone().normalize();
     const mid = headPos.clone().addScaledVector(dirNorm, coneLen * 0.5);
 
-    // Default ConeGeometry points apex at +Y and base at -Y; orient -Y along dirNorm
     const quat = new THREE.Quaternion().setFromUnitVectors(
       new THREE.Vector3(0, -1, 0),
       dirNorm
@@ -257,15 +1068,28 @@ const FloodlightPylon: React.FC<{
       coneLength: coneLen,
       conePos: [mid.x, mid.y, mid.z] as [number, number, number],
       coneQuat: quat,
+      coneAxis: dirNorm,
     };
   }, [headPos, targetVec, px, pz]);
+
+  useFrame(({ camera }) => {
+    const mat = coneMatRef.current;
+    if (!mat) return;
+    scratchToCam.subVectors(camera.position, headPos).normalize();
+    const dot = scratchToCam.dot(coneAxis);
+    const absDot = Math.abs(dot);
+    // Subtle forward Mie scatter without washing out the pitch
+    const forwardScatter = THREE.MathUtils.smoothstep(dot, -0.35, 0.85);
+    const axialFade = 1 - Math.pow(absDot, 2.2) * 0.44;
+    mat.opacity = 0.012 + (0.015 * forwardScatter + 0.007 * (1 - absDot)) * axialFade;
+  });
 
   return (
     <group>
       {/* Tower Mast */}
       <mesh position={[px, towerHeight * 0.5, pz]}>
-        <cylinderGeometry args={[0.45, 0.95, towerHeight, 10]} />
-        <meshStandardMaterial color="#1f2937" metalness={0.6} roughness={0.45} />
+        <cylinderGeometry args={[0.45, 0.98, towerHeight, 10]} />
+        <meshStandardMaterial color="#1f2937" metalness={0.65} roughness={0.42} />
       </mesh>
 
       {/* Floodlight Head Rack */}
@@ -275,7 +1099,6 @@ const FloodlightPylon: React.FC<{
             <boxGeometry args={[0.9, 3.6, 6.8]} />
             <meshStandardMaterial color="#111827" metalness={0.7} roughness={0.3} />
           </mesh>
-          {/* Emissive LED Floodlight Bank */}
           <mesh position={[0.9, 0, 0]} rotation={[0, Math.PI * 0.5, 0]}>
             <planeGeometry args={[6.2, 3.1]} />
             <meshStandardMaterial
@@ -285,7 +1108,6 @@ const FloodlightPylon: React.FC<{
               roughness={0.1}
             />
           </mesh>
-          {/* Anamorphic Horizontal Broadcast Lens Glare Strips */}
           <mesh position={[0.94, 0, 0]} rotation={[0, Math.PI * 0.5, 0]}>
             <planeGeometry args={[36, 1.3]} />
             <meshBasicMaterial
@@ -315,13 +1137,14 @@ const FloodlightPylon: React.FC<{
         </group>
       </group>
 
-      {/* Volumetric Translucent Light Cone */}
+      {/* Camera-Angle-Responsive Volumetric Light Cone */}
       <mesh position={conePos} quaternion={coneQuat}>
         <coneGeometry args={[14.5, coneLength, 24, 1, true]} />
         <meshBasicMaterial
+          ref={coneMatRef}
           color="#cfe4ff"
           transparent
-          opacity={0.042}
+          opacity={0.038}
           blending={THREE.AdditiveBlending}
           depthWrite={false}
           side={THREE.DoubleSide}
@@ -332,6 +1155,240 @@ const FloodlightPylon: React.FC<{
 });
 FloodlightPylon.displayName = 'FloodlightPylon';
 
+// ============================================================================
+// Dugouts, Technical Areas & Central Players' Tunnel (z = -35.8..-39.5)
+// ============================================================================
+
+const BENCH_SEAT_OFFSETS = [-3.3, -2.2, -1.1, 0, 1.1, 2.2, 3.3] as const;
+
+const TeamDugoutAssembly: React.FC<{
+  centerX: number;
+  kit: KitStyle;
+  label: string;
+}> = React.memo(({ centerX, kit, label }) => {
+  return (
+    <group name={`dugout_${label}`} position={[centerX, 0, 0]}>
+      {/* Painted White Technical Area Ground Box (z = -35.6 .. -36.8) */}
+      <mesh position={[0, 0.002, -35.6]}>
+        <boxGeometry args={[8.6, 0.005, 0.06]} />
+        <meshBasicMaterial color="#f1f5f9" />
+      </mesh>
+      <mesh position={[0, 0.002, -36.85]}>
+        <boxGeometry args={[8.6, 0.005, 0.06]} />
+        <meshBasicMaterial color="#f1f5f9" />
+      </mesh>
+      <mesh position={[-4.27, 0.002, -36.225]}>
+        <boxGeometry args={[0.06, 0.005, 1.3]} />
+        <meshBasicMaterial color="#f1f5f9" />
+      </mesh>
+      <mesh position={[4.27, 0.002, -36.225]}>
+        <boxGeometry args={[0.06, 0.005, 1.3]} />
+        <meshBasicMaterial color="#f1f5f9" />
+      </mesh>
+
+      {/* Dugout Rubberized Deck Plinth (z = -37.2 .. -39.45) */}
+      <mesh position={[0, 0.035, -38.35]} receiveShadow>
+        <boxGeometry args={[8.8, 0.07, 2.25]} />
+        <meshStandardMaterial color="#111827" roughness={0.78} metalness={0.18} />
+      </mesh>
+      <mesh position={[0, 0.072, -37.26]}>
+        <boxGeometry args={[8.8, 0.015, 0.08]} />
+        <meshStandardMaterial
+          color={kit.primary}
+          emissive={kit.primary}
+          emissiveIntensity={0.6}
+        />
+      </mesh>
+
+      {/* Rear Bench Steel Frame Beam & Side Glazed Windscreens */}
+      <mesh position={[0, 0.42, -38.92]}>
+        <boxGeometry args={[8.1, 0.12, 0.14]} />
+        <meshStandardMaterial color="#1e293b" metalness={0.72} roughness={0.34} />
+      </mesh>
+      {([-4.35, 0, 4.35] as const).map((rx) => (
+        <mesh
+          key={`rib_${rx}`}
+          position={[rx, 1.12, -38.35]}
+          rotation={[0, 0, Math.PI * 0.5]}
+          castShadow
+        >
+          <torusGeometry args={[1.08, 0.04, 8, 18, Math.PI]} />
+          <meshStandardMaterial color="#334155" metalness={0.78} roughness={0.3} />
+        </mesh>
+      ))}
+
+      {/* 7 Contoured Padded Bucket Bench Seats */}
+      {BENCH_SEAT_OFFSETS.map((sx) => (
+        <group key={`seat_${sx}`} position={[sx, 0, -38.42]}>
+          {/* Pedestal post */}
+          <mesh position={[0, 0.25, 0]}>
+            <cylinderGeometry args={[0.032, 0.038, 0.42, 8]} />
+            <meshStandardMaterial color="#1e293b" metalness={0.7} roughness={0.35} />
+          </mesh>
+          {/* Base cushion */}
+          <mesh position={[0, 0.48, 0.1]} castShadow>
+            <boxGeometry args={[0.52, 0.09, 0.46]} />
+            <meshStandardMaterial color="#0f172a" roughness={0.55} />
+          </mesh>
+          {/* Contoured backrest */}
+          <mesh position={[0, 0.84, -0.1]} rotation={[-0.12, 0, 0]} castShadow>
+            <boxGeometry args={[0.5, 0.66, 0.09]} />
+            <meshStandardMaterial color="#0f172a" roughness={0.52} />
+          </mesh>
+          {/* Team color upper headrest accent & side bolster */}
+          <mesh position={[0, 1.13, -0.13]} rotation={[-0.12, 0, 0]}>
+            <boxGeometry args={[0.38, 0.16, 0.1]} />
+            <meshStandardMaterial color={kit.primary} roughness={0.45} />
+          </mesh>
+          <mesh position={[-0.24, 0.78, -0.04]} rotation={[-0.12, 0, 0]}>
+            <boxGeometry args={[0.06, 0.48, 0.12]} />
+            <meshStandardMaterial color={kit.secondary} roughness={0.5} />
+          </mesh>
+          <mesh position={[0.24, 0.78, -0.04]} rotation={[-0.12, 0, 0]}>
+            <boxGeometry args={[0.06, 0.48, 0.12]} />
+            <meshStandardMaterial color={kit.secondary} roughness={0.5} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Curved Translucent Dugout Canopy */}
+      <mesh
+        position={[0, 1.12, -38.35]}
+        rotation={[0, 0, Math.PI * 0.5]}
+      >
+        <cylinderGeometry args={[1.08, 1.08, 8.75, 18, 1, true, -Math.PI * 0.45, Math.PI * 0.92]} />
+        <meshStandardMaterial
+          color="#b8dcff"
+          transparent
+          opacity={0.32}
+          roughness={0.14}
+          metalness={0.22}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+        />
+      </mesh>
+
+      {/* Dugout Front Header Fascia Trim */}
+      <mesh position={[0, 2.04, -37.42]}>
+        <boxGeometry args={[8.75, 0.08, 0.08]} />
+        <meshStandardMaterial
+          color={kit.primary}
+          emissive={kit.primary}
+          emissiveIntensity={0.85}
+        />
+      </mesh>
+    </group>
+  );
+});
+TeamDugoutAssembly.displayName = 'TeamDugoutAssembly';
+
+const PlayersTunnelPortal: React.FC<{
+  homeAccent: string;
+  statusAccent: string;
+}> = React.memo(({ homeAccent, statusAccent }) => {
+  return (
+    <group name="players_tunnel_portal">
+      {/* Rubberized Matchday Tunnel Runway Carpet (z = -35.8 .. -41.9) */}
+      <mesh position={[0, 0.004, -38.85]} receiveShadow>
+        <boxGeometry args={[4.2, 0.008, 6.1]} />
+        <meshStandardMaterial color="#111827" roughness={0.85} />
+      </mesh>
+      <mesh position={[0, 0.009, -38.85]}>
+        <boxGeometry args={[2.3, 0.006, 6.0]} />
+        <meshStandardMaterial color={homeAccent} roughness={0.72} />
+      </mesh>
+
+      {/* Concrete Tunnel Vestibule Framing Extending From Portal [0,0,-39.4] to Stand Wall (-42.0) */}
+      <mesh position={[-2.42, 1.48, -40.7]} castShadow receiveShadow>
+        <boxGeometry args={[0.56, 2.96, 2.65]} />
+        <meshStandardMaterial color="#182233" roughness={0.82} />
+      </mesh>
+      <mesh position={[2.42, 1.48, -40.7]} castShadow receiveShadow>
+        <boxGeometry args={[0.56, 2.96, 2.65]} />
+        <meshStandardMaterial color="#182233" roughness={0.82} />
+      </mesh>
+      <mesh position={[0, 2.86, -40.7]} castShadow receiveShadow>
+        <boxGeometry args={[5.4, 0.48, 2.65]} />
+        <meshStandardMaterial color="#162030" roughness={0.82} />
+      </mesh>
+
+      {/* Recessed Deep Dark Interior Corridor Backing */}
+      <mesh position={[0, 1.35, -41.88]}>
+        <planeGeometry args={[4.35, 2.65]} />
+        <meshBasicMaterial color="#03050a" />
+      </mesh>
+      <mesh position={[-2.12, 1.35, -40.65]} rotation={[0, Math.PI * 0.5, 0]}>
+        <planeGeometry args={[2.5, 2.65]} />
+        <meshStandardMaterial color="#090e18" roughness={0.9} />
+      </mesh>
+      <mesh position={[2.12, 1.35, -40.65]} rotation={[0, -Math.PI * 0.5, 0]}>
+        <planeGeometry args={[2.5, 2.65]} />
+        <meshStandardMaterial color="#090e18" roughness={0.9} />
+      </mesh>
+
+      {/* Glowing Interior Tunnel Ceiling Downlight Slats */}
+      {([-39.9, -40.65, -41.4] as const).map((tz, i) => (
+        <mesh key={`t_light_${i}`} position={[0, 2.58, tz]}>
+          <boxGeometry args={[2.6, 0.04, 0.14]} />
+          <meshStandardMaterial
+            color="#e0f2fe"
+            emissive="#7dd3fc"
+            emissiveIntensity={1.6}
+            toneMapped={false}
+          />
+        </mesh>
+      ))}
+
+      {/* Glowing Tunnel LED Arch Frame Right at [0, 0, -39.4] */}
+      <mesh position={[-2.16, 1.38, -39.38]}>
+        <boxGeometry args={[0.1, 2.76, 0.12]} />
+        <meshStandardMaterial
+          color={statusAccent}
+          emissive={statusAccent}
+          emissiveIntensity={1.85}
+          toneMapped={false}
+        />
+      </mesh>
+      <mesh position={[2.16, 1.38, -39.38]}>
+        <boxGeometry args={[0.1, 2.76, 0.12]} />
+        <meshStandardMaterial
+          color={statusAccent}
+          emissive={statusAccent}
+          emissiveIntensity={1.85}
+          toneMapped={false}
+        />
+      </mesh>
+      <mesh position={[0, 2.72, -39.38]}>
+        <boxGeometry args={[4.42, 0.12, 0.14]} />
+        <meshStandardMaterial
+          color={statusAccent}
+          emissive={statusAccent}
+          emissiveIntensity={1.95}
+          toneMapped={false}
+        />
+      </mesh>
+
+      {/* Retractable Translucent Accordion Canopy Over Tunnel Mouth */}
+      <mesh position={[0, 1.48, -38.85]} rotation={[Math.PI * 0.5, 0, 0]}>
+        <cylinderGeometry args={[2.12, 2.12, 1.15, 18, 1, true, -Math.PI * 0.5, Math.PI]} />
+        <meshStandardMaterial
+          color="#cbd5e1"
+          transparent
+          opacity={0.26}
+          roughness={0.2}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+        />
+      </mesh>
+    </group>
+  );
+});
+PlayersTunnelPortal.displayName = 'PlayersTunnelPortal';
+
+// ============================================================================
+// Stadium Jumbotron & Pitchside RRA Monitor
+// ============================================================================
+
 const StadiumJumbotron: React.FC<{
   position: [number, number, number];
   rotationY: number;
@@ -340,7 +1397,6 @@ const StadiumJumbotron: React.FC<{
 }> = React.memo(({ position, rotationY, texture, accentColor }) => {
   return (
     <group position={position} rotation={[0, rotationY, 0]}>
-      {/* Twin Steel Truss Mounting Legs Anchored to Roof */}
       {([-7.2, 7.2] as const).map((lx) => (
         <mesh key={`leg_${lx}`} position={[lx, 1.2, -0.25]}>
           <boxGeometry args={[0.75, 2.8, 0.75]} />
@@ -352,14 +1408,12 @@ const StadiumJumbotron: React.FC<{
         <meshStandardMaterial color="#0f172a" metalness={0.7} roughness={0.4} />
       </mesh>
 
-      {/* Main Illuminated LED Cabinet Centered Cleanly Above Roof */}
       <group position={[0, 5.4, 0]}>
         <mesh position={[0, 0, -0.35]}>
           <boxGeometry args={[22.8, 10.6, 0.85]} />
           <meshStandardMaterial color="#0b111e" metalness={0.6} roughness={0.35} />
         </mesh>
 
-        {/* Top & Bottom Illuminated Bezel Bars */}
         <mesh position={[0, 5.38, 0.04]}>
           <boxGeometry args={[22.9, 0.22, 0.35]} />
           <meshStandardMaterial
@@ -379,7 +1433,6 @@ const StadiumJumbotron: React.FC<{
           />
         </mesh>
 
-        {/* Live LED Scoreboard Screen */}
         <mesh position={[0, 0, 0.12]}>
           <planeGeometry args={[21.8, 9.6]} />
           <meshStandardMaterial
@@ -405,7 +1458,6 @@ const PitchsideRraMonitor: React.FC<{
 }> = React.memo(({ position, texture, accentColor, isOfrActive }) => {
   return (
     <group name="pitchside_rra_monitor" position={position} rotation={[0, Math.PI, 0]}>
-      {/* Painted Technical RRA Ground Box Outline on Apron */}
       <mesh position={[0, -0.003, 0.68]}>
         <boxGeometry args={[1.6, 0.004, 0.04]} />
         <meshBasicMaterial color="#e2e8f0" />
@@ -419,27 +1471,21 @@ const PitchsideRraMonitor: React.FC<{
         <meshBasicMaterial color="#e2e8f0" />
       </mesh>
 
-      {/* Weighted Pedestal Base */}
       <mesh position={[0, 0.03, 0]} castShadow receiveShadow>
         <boxGeometry args={[0.74, 0.06, 0.54]} />
         <meshStandardMaterial color="#0f172a" metalness={0.65} roughness={0.4} />
       </mesh>
 
-      {/* Vertical Stanchion */}
       <mesh position={[0, 0.72, -0.08]} castShadow>
         <cylinderGeometry args={[0.048, 0.058, 1.38, 12]} />
         <meshStandardMaterial color="#1e293b" metalness={0.7} roughness={0.35} />
       </mesh>
 
-      {/* Broadcast Monitor Hood & Screen Head */}
       <group position={[0, 1.45, 0.02]} rotation={[-0.14, 0, 0]}>
-        {/* Rear Housing */}
         <mesh position={[0, 0, -0.09]} castShadow>
           <boxGeometry args={[1.34, 0.82, 0.16]} />
           <meshStandardMaterial color="#0b1220" metalness={0.55} roughness={0.38} />
         </mesh>
-
-        {/* Sun Hood Flanges */}
         <mesh position={[0, 0.4, 0.06]}>
           <boxGeometry args={[1.34, 0.04, 0.22]} />
           <meshStandardMaterial color="#090d16" roughness={0.55} />
@@ -452,8 +1498,6 @@ const PitchsideRraMonitor: React.FC<{
           <boxGeometry args={[0.04, 0.82, 0.22]} />
           <meshStandardMaterial color="#090d16" roughness={0.55} />
         </mesh>
-
-        {/* Glowing Status Trim Strip */}
         <mesh position={[0, 0.43, 0.02]}>
           <boxGeometry args={[1.3, 0.035, 0.06]} />
           <meshStandardMaterial
@@ -463,8 +1507,6 @@ const PitchsideRraMonitor: React.FC<{
             toneMapped={false}
           />
         </mesh>
-
-        {/* Live RRA Screen Facing Pitch */}
         <mesh position={[0, 0, 0.005]}>
           <planeGeometry args={[1.2, 0.68]} />
           <meshStandardMaterial
@@ -531,7 +1573,6 @@ const StadiumAtmosphereParticles: React.FC<{
     mistGeo.setDrawRange(0, activeMistCount);
   }, [mistGeo, activeMistCount]);
 
-  // Pre-allocated angled rain streaks when weather === 'drizzle'
   const rainSeeds = useMemo(() => {
     const rng = seededRandom(55109);
     const list: Array<{ ox: number; oy: number; oz: number; speed: number; len: number }> = [];
@@ -559,7 +1600,6 @@ const StadiumAtmosphereParticles: React.FC<{
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
 
-    // Update atmospheric mist / floodlight dust motes
     const mistPosAttr = mistGeo.attributes.position as THREE.BufferAttribute;
     const mistArr = mistPosAttr.array as Float32Array;
     const heightCeiling = isMist ? 7.5 : 15.0;
@@ -577,7 +1617,6 @@ const StadiumAtmosphereParticles: React.FC<{
     }
     mistPosAttr.needsUpdate = true;
 
-    // Update angled rain streaks if drizzle
     if (isDrizzle) {
       const rainPosAttr = rainGeo.attributes.position as THREE.BufferAttribute;
       const rainArr = rainPosAttr.array as Float32Array;
@@ -634,15 +1673,30 @@ const StadiumAtmosphereParticles: React.FC<{
 });
 StadiumAtmosphereParticles.displayName = 'StadiumAtmosphereParticles';
 
+// ============================================================================
+// Main StadiumEnvironment Component
+// ============================================================================
+
 export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
   incident,
   stadiumVerdict = null,
   timelineEvents = [],
   playbackRef,
 }) => {
+  const { scene } = useThree();
   const weather: WeatherCondition = incident.weather ?? 'clear';
   const isDrizzle = weather === 'drizzle';
   const isMist = weather === 'mist';
+
+  useEffect(() => {
+    const fogColor = isMist ? '#081120' : '#060b16';
+    const fogDensity = isMist ? 0.0062 : isDrizzle ? 0.0046 : 0.0036;
+    scene.background = new THREE.Color('#050811');
+    scene.fog = new THREE.FogExp2(fogColor, fogDensity);
+    return () => {
+      scene.fog = null;
+    };
+  }, [scene, isMist, isDrizzle]);
 
   const pitchDiffuse = useMemo(() => createPitchDiffuseTexture(), []);
   const pitchRoughness = useMemo(() => createPitchRoughnessTexture(), []);
@@ -661,6 +1715,64 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
   );
   const skyDomeGeo = useMemo(() => createSkyDomeGeometry(), []);
 
+  // Multi-tiered seamless bowl geometries (allocated once)
+  const bowlConcreteGeo = useMemo(() => createBowlConcreteGeometry(), []);
+  const roofCanopyGeo = useMemo(() => createRoofCanopyGeometry(), []);
+  const fasciaRibbonGeo = useMemo(() => createFasciaRibbonGeometry(), []);
+  const catwalkBeamGeo = useMemo(() => createCatwalkBeamGeometry(), []);
+  const catwalkLedGeo = useMemo(() => createCatwalkLedStripGeometry(), []);
+  const roofTrussMatrices = useMemo(() => buildRoofTrussMatrices(), []);
+  const grassBladeGeo = useMemo(() => createTaperedGrassBladeGeometry(), []);
+
+  // GPU wind-swaying uniform for 3,800 instanced grass blades (zero JS loop cost)
+  const grassWindUniform = useMemo(() => ({ value: 0 }), []);
+  const grassMaterial = useMemo(() => {
+    const mat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      roughness: 0.8,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+    mat.customProgramCacheKey = () => 'grass_blade_wind_sway_v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uGrassTime = grassWindUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          '#include <common>\nuniform float uGrassTime;'
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          #ifdef USE_INSTANCING
+            vec3 instRoot = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+            float hNorm = clamp(transformed.y / 0.062, 0.0, 1.0);
+            float hBend = hNorm * hNorm;
+            float gust = sin(uGrassTime * 2.1 + instRoot.x * 0.42 + instRoot.z * 0.36) * 0.65
+                       + sin(uGrassTime * 3.8 + instRoot.x * 1.15 - instRoot.z * 0.8) * 0.35;
+            transformed.x += gust * 0.022 * hBend;
+            transformed.z += cos(uGrassTime * 1.75 + instRoot.z * 0.55 + instRoot.x * 0.25) * 0.014 * hBend;
+          #endif`
+        );
+    };
+    return mat;
+  }, [grassWindUniform]);
+
+  // Segmented cloth corner flag geometries (4 independent buffers)
+  const cornerFlagBuffers = useMemo<CornerFlagBufferData[]>(() => {
+    return [0, 1, 2, 3].map(() => {
+      const geometry = new THREE.PlaneGeometry(0.36, 0.24, 8, 4);
+      const posAttr = geometry.attributes.position as THREE.BufferAttribute;
+      const baseX = new Float32Array(posAttr.count);
+      const baseY = new Float32Array(posAttr.count);
+      for (let i = 0; i < posAttr.count; i++) {
+        baseX[i] = posAttr.getX(i);
+        baseY[i] = posAttr.getY(i);
+      }
+      return { geometry, baseX, baseY };
+    });
+  }, []);
+
   const jumbotronStatus: JumbotronStatus = stadiumVerdict
     ? stadiumVerdict.status
     : 'VAR_CHECKING';
@@ -668,6 +1780,7 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     ? stadiumVerdict.headline
     : incident.onFieldCall.decision;
   const statusAccentHex = getStatusAccentHex(jumbotronStatus);
+  const catwalkLedHex = stadiumVerdict ? statusAccentHex : '#38bdf8';
 
   const jumbotronTexture = useMemo(
     () =>
@@ -705,7 +1818,9 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     [jumbotronStatus, incident.homeTeam.code, incident.awayTeam.code]
   );
 
+  const trussRef = useRef<THREE.InstancedMesh>(null);
   const crowdRef = useRef<THREE.InstancedMesh>(null);
+  const grassRef = useRef<THREE.InstancedMesh>(null);
   const flagRefs = useRef<Array<THREE.Mesh | null>>([]);
   const keyLightRef = useRef<THREE.DirectionalLight>(null);
 
@@ -713,6 +1828,7 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
   const crowdAmpRef = useRef(0.065);
   const crowdSpeedMulRef = useRef(1.0);
   const crowdPhaseRef = useRef(0);
+  const envAnimAccumRef = useRef(0.05);
 
   const [fx, , fz] = incident.focusCenter;
   const keyLightTarget = useMemo(() => new THREE.Object3D(), []);
@@ -725,7 +1841,89 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     }
   }, [fx, fz, keyLightTarget]);
 
-  // Deterministic ~3,200 spectator crowd across all 4 stadium stands
+  // Populate static structural roof trusses & perimeter cantilevers
+  useEffect(() => {
+    const mesh = trussRef.current;
+    if (!mesh) return;
+    for (let i = 0; i < roofTrussMatrices.length; i++) {
+      mesh.setMatrixAt(i, roofTrussMatrices[i]);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }, [roofTrussMatrices]);
+
+  // Populate ~3,800 instanced 3D grass blades around focusCenter & right penalty box
+  useEffect(() => {
+    const mesh = grassRef.current;
+    if (!mesh) return;
+
+    const rng = seededRandom(Math.round((fx + 60) * 131 + (fz + 40) * 977));
+    const dummy = new THREE.Object3D();
+    const darkBand = new THREE.Color('#1d682b');
+    const lightBand = new THREE.Color('#278035');
+    const tipWarm = new THREE.Color('#398f3e');
+    const tmpColor = new THREE.Color();
+
+    let placed = 0;
+    let attempts = 0;
+    const maxAttempts = GRASS_BLADE_COUNT * 4;
+
+    while (placed < GRASS_BLADE_COUNT && attempts < maxAttempts) {
+      attempts++;
+      const zonePick = rng();
+      let gx = 0;
+      let gz = 0;
+
+      if (zonePick < 0.56) {
+        // Dense focusCenter cluster
+        const r = Math.pow(rng(), 0.68) * 11.5;
+        const a = rng() * Math.PI * 2;
+        gx = fx + Math.cos(a) * r;
+        gz = fz + Math.sin(a) * r;
+      } else if (zonePick < 0.9) {
+        // Right penalty box concentration
+        gx = 35.5 + rng() * 16.8;
+        gz = (rng() - 0.5) * 40.2;
+      } else {
+        // Wider pitch accent tufts
+        gx = (rng() - 0.5) * 102;
+        gz = (rng() - 0.5) * 65;
+      }
+
+      if (Math.abs(gx) > PITCH.HALF_LENGTH - 0.25 || Math.abs(gz) > PITCH.HALF_WIDTH - 0.25) {
+        continue;
+      }
+      if (isNearPitchWhiteLine(gx, gz)) continue;
+
+      const xNorm = (gx + PITCH.HALF_LENGTH) / PITCH.LENGTH;
+      const xBand = Math.floor(xNorm * 20) % 2;
+
+      const hScale = 0.72 + rng() * 0.56;
+      const wScale = 0.85 + rng() * 0.5;
+      const yaw = rng() * Math.PI * 2;
+      const lean = (rng() - 0.5) * 0.26;
+
+      dummy.position.set(gx, 0.001, gz);
+      dummy.rotation.set(lean, yaw, lean * 0.5);
+      dummy.scale.set(wScale, hScale, 1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(placed, dummy.matrix);
+
+      tmpColor.copy(xBand === 0 ? darkBand : lightBand);
+      if (rng() > 0.65) {
+        tmpColor.lerp(tipWarm, rng() * 0.35);
+      } else {
+        tmpColor.offsetHSL((rng() - 0.5) * 0.02, 0, (rng() - 0.5) * 0.05);
+      }
+      mesh.setColorAt(placed, tmpColor);
+      placed++;
+    }
+
+    mesh.count = placed;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  }, [fx, fz]);
+
+  // Deterministic ~3,500 spectator crowd filling straight stands + all 4 corner bowl quadrants
   const crowdSeats = useMemo<CrowdSeat[]>(() => {
     const rng = seededRandom(40219);
     const seats: CrowdSeat[] = [];
@@ -751,54 +1949,102 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       return neutralDark[Math.floor(rng() * neutralDark.length)].clone();
     };
 
-    // North & South Stands (along Z = ±(43..65), X in [-50..50])
+    const lowerStepY = (row: number) => 2.15 + (row + 1) * 0.76;
+    const lowerStepD = (row: number) => 0.95 + row * 1.1;
+    const upperStepY = (row: number) => 11.25 + (row + 1) * 1.0;
+    const upperStepD = (row: number) => 11.4 + row * 1.2;
+
+    // 1. North & South Straight Stands
     for (const sideZ of [-1, 1] as const) {
-      const rows = 14;
-      const cols = 72;
-      for (let r = 0; r < rows; r++) {
-        const yBase = 2.0 + r * 0.92;
-        const zBase = sideZ * (42.5 + r * 1.45);
-        for (let c = 0; c < cols; c++) {
-          if (rng() < 0.04) continue;
-          const x = -50 + (c / (cols - 1)) * 100 + (rng() - 0.5) * 0.45;
-          const isAway = sideZ === 1 && x > 22;
-          seats.push({
-            x,
-            baseY: yBase,
-            z: zBase + (rng() - 0.5) * 0.25,
-            rotY: sideZ === -1 ? 0 : Math.PI,
-            scaleX: 0.88 + rng() * 0.24,
-            scaleY: 0.88 + rng() * 0.26,
-            phase: rng() * Math.PI * 2,
-            speed: 1.6 + rng() * 1.8,
-            color: pickColor(isAway),
-          });
+      const cols = 48;
+      for (let tier = 0; tier < 2; tier++) {
+        const rows = tier === 0 ? 8 : 8;
+        for (let r = 0; r < rows; r++) {
+          const yBase = tier === 0 ? lowerStepY(r) : upperStepY(r);
+          const zBase =
+            sideZ * (BOWL_CORNER_Z + BOWL_INNER_RADIUS + (tier === 0 ? lowerStepD(r) : upperStepD(r)));
+          for (let c = 0; c < cols; c++) {
+            if (rng() < 0.06) continue;
+            const x = -BOWL_CORNER_X + 1.2 + (c / (cols - 1)) * (BOWL_CORNER_X * 2 - 2.4) + (rng() - 0.5) * 0.35;
+            const isAway = sideZ === 1 && x > 22;
+            seats.push({
+              x,
+              baseY: yBase,
+              z: zBase + (rng() - 0.5) * 0.18,
+              rotY: sideZ === -1 ? 0 : Math.PI,
+              scaleX: 0.88 + rng() * 0.24,
+              scaleY: 0.88 + rng() * 0.26,
+              phase: rng() * Math.PI * 2,
+              speed: 1.6 + rng() * 1.8,
+              color: pickColor(isAway),
+            });
+          }
         }
       }
     }
 
-    // East & West Stands (behind goals X = ±(61..79), Z in [-32..32])
+    // 2. East & West Straight Stands
     for (const sideX of [-1, 1] as const) {
-      const rows = 13;
-      const cols = 48;
-      for (let r = 0; r < rows; r++) {
-        const yBase = 2.1 + r * 0.92;
-        const xBase = sideX * (61.5 + r * 1.45);
-        for (let c = 0; c < cols; c++) {
-          if (rng() < 0.05) continue;
-          const z = -32 + (c / (cols - 1)) * 64 + (rng() - 0.5) * 0.45;
-          const isAway = sideX === 1;
-          seats.push({
-            x: xBase + (rng() - 0.5) * 0.25,
-            baseY: yBase,
-            z,
-            rotY: sideX === -1 ? Math.PI * 0.5 : -Math.PI * 0.5,
-            scaleX: 0.88 + rng() * 0.24,
-            scaleY: 0.88 + rng() * 0.26,
-            phase: rng() * Math.PI * 2,
-            speed: 1.6 + rng() * 1.8,
-            color: pickColor(isAway),
-          });
+      const cols = 28;
+      for (let tier = 0; tier < 2; tier++) {
+        const rows = 8;
+        for (let r = 0; r < rows; r++) {
+          const yBase = tier === 0 ? lowerStepY(r) : upperStepY(r);
+          const xBase =
+            sideX * (BOWL_CORNER_X + BOWL_INNER_RADIUS + (tier === 0 ? lowerStepD(r) : upperStepD(r)));
+          for (let c = 0; c < cols; c++) {
+            if (rng() < 0.06) continue;
+            const z = -BOWL_CORNER_Z + 1.2 + (c / (cols - 1)) * (BOWL_CORNER_Z * 2 - 2.4) + (rng() - 0.5) * 0.35;
+            const isAway = sideX === 1;
+            seats.push({
+              x: xBase + (rng() - 0.5) * 0.18,
+              baseY: yBase,
+              z,
+              rotY: sideX === -1 ? Math.PI * 0.5 : -Math.PI * 0.5,
+              scaleX: 0.88 + rng() * 0.24,
+              scaleY: 0.88 + rng() * 0.26,
+              phase: rng() * Math.PI * 2,
+              speed: 1.6 + rng() * 1.8,
+              color: pickColor(isAway),
+            });
+          }
+        }
+      }
+    }
+
+    // 3. 4 Curved Corner Bowl Quadrants
+    const cornerSpecs = [
+      { cx: BOWL_CORNER_X, cz: BOWL_CORNER_Z, thetaStart: 0, isAway: true },
+      { cx: -BOWL_CORNER_X, cz: BOWL_CORNER_Z, thetaStart: Math.PI * 0.5, isAway: false },
+      { cx: -BOWL_CORNER_X, cz: -BOWL_CORNER_Z, thetaStart: Math.PI, isAway: false },
+      { cx: BOWL_CORNER_X, cz: -BOWL_CORNER_Z, thetaStart: Math.PI * 1.5, isAway: true },
+    ];
+
+    for (const cSpec of cornerSpecs) {
+      for (let tier = 0; tier < 2; tier++) {
+        const rows = 8;
+        const arcCols = tier === 0 ? 12 : 16;
+        for (let r = 0; r < rows; r++) {
+          const yBase = tier === 0 ? lowerStepY(r) : upperStepY(r);
+          const rad = BOWL_INNER_RADIUS + (tier === 0 ? lowerStepD(r) : upperStepD(r));
+          for (let c = 0; c < arcCols; c++) {
+            if (rng() < 0.08) continue;
+            const frac = (c + 0.5) / arcCols;
+            const th = cSpec.thetaStart + frac * (Math.PI * 0.5) + (rng() - 0.5) * 0.025;
+            const sx = cSpec.cx + rad * Math.cos(th);
+            const sz = cSpec.cz + rad * Math.sin(th);
+            seats.push({
+              x: sx,
+              baseY: yBase,
+              z: sz,
+              rotY: Math.atan2(-Math.cos(th), -Math.sin(th)),
+              scaleX: 0.88 + rng() * 0.24,
+              scaleY: 0.88 + rng() * 0.26,
+              phase: rng() * Math.PI * 2,
+              speed: 1.6 + rng() * 1.8,
+              color: pickColor(cSpec.isAway && frac < 0.65),
+            });
+          }
         }
       }
     }
@@ -825,37 +2071,34 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   }, [crowdSeats]);
 
-  // ~128 Camera Flashes distributed across all 4 stadium seating tiers
+  // ~148 Camera Flashes distributed across all 4 straight stands + 4 corner quadrants
   const flashNodes = useMemo<FlashNode[]>(() => {
     const rng = seededRandom(99213);
     const nodes: FlashNode[] = [];
     for (let i = 0; i < FLASH_COUNT; i++) {
-      const stand = i % 4;
-      const tier = rng() < 0.55 ? 0 : 1;
+      const section = i % 8; // 0..3 straight stands, 4..7 corner quadrants
+      const tier = rng() < 0.52 ? 0 : 1;
+      const d = tier === 0 ? 1.5 + rng() * 8.2 : 12.0 + rng() * 8.5;
+      const y = tier === 0 ? 3.0 + (d / 9.7) * 5.6 : 12.2 + ((d - 12.0) / 8.5) * 7.5;
       let x = 0;
-      let y = 0;
       let z = 0;
 
-      if (stand === 0 || stand === 1) {
-        const sideZ = stand === 0 ? -1 : 1;
-        x = (rng() - 0.5) * 98;
-        if (tier === 0) {
-          y = 3.2 + rng() * 8.5;
-          z = sideZ * (43.5 + rng() * 14.5);
-        } else {
-          y = 13.5 + rng() * 6.5;
-          z = sideZ * (58.0 + rng() * 9.5);
-        }
+      if (section === 0 || section === 1) {
+        const sideZ = section === 0 ? -1 : 1;
+        x = (rng() - 0.5) * (BOWL_CORNER_X * 1.9);
+        z = sideZ * (BOWL_CORNER_Z + BOWL_INNER_RADIUS + d);
+      } else if (section === 2 || section === 3) {
+        const sideX = section === 2 ? -1 : 1;
+        z = (rng() - 0.5) * (BOWL_CORNER_Z * 1.9);
+        x = sideX * (BOWL_CORNER_X + BOWL_INNER_RADIUS + d);
       } else {
-        const sideX = stand === 2 ? -1 : 1;
-        z = (rng() - 0.5) * 62;
-        if (tier === 0) {
-          y = 3.2 + rng() * 8.5;
-          x = sideX * (62.5 + rng() * 13.5);
-        } else {
-          y = 13.5 + rng() * 6.5;
-          x = sideX * (76.0 + rng() * 9.5);
-        }
+        const cIdx = section - 4;
+        const cx = cIdx === 0 || cIdx === 3 ? BOWL_CORNER_X : -BOWL_CORNER_X;
+        const cz = cIdx < 2 ? BOWL_CORNER_Z : -BOWL_CORNER_Z;
+        const th = cIdx * Math.PI * 0.5 + (0.1 + rng() * 0.8) * (Math.PI * 0.5);
+        const rad = BOWL_INNER_RADIUS + d;
+        x = cx + rad * Math.cos(th);
+        z = cz + rad * Math.sin(th);
       }
 
       nodes.push({
@@ -887,7 +2130,34 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     return geo;
   }, [flashNodes]);
 
-  // Precompute goal & flash-triggering event timestamps in seconds
+  useEffect(() => {
+    return () => {
+      grassMaterial.dispose();
+      bowlConcreteGeo.dispose();
+      roofCanopyGeo.dispose();
+      fasciaRibbonGeo.dispose();
+      catwalkBeamGeo.dispose();
+      catwalkLedGeo.dispose();
+      grassBladeGeo.dispose();
+      skyDomeGeo.dispose();
+      flashGeo.dispose();
+      for (const buf of cornerFlagBuffers) {
+        buf.geometry.dispose();
+      }
+    };
+  }, [
+    grassMaterial,
+    bowlConcreteGeo,
+    roofCanopyGeo,
+    fasciaRibbonGeo,
+    catwalkBeamGeo,
+    catwalkLedGeo,
+    grassBladeGeo,
+    skyDomeGeo,
+    flashGeo,
+    cornerFlagBuffers,
+  ]);
+
   const eventTimes = useMemo(() => {
     const fps = incident.fps || 50;
     const goalTimes: number[] = [];
@@ -905,12 +2175,14 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     return { goalTimes, flashTimes };
   }, [incident.fps, timelineEvents]);
 
-  // Animate crowd bounce, corner flags & stadium camera flashes without per-frame allocations
+  // Animate crowd bounce, cloth corner flags, grass wind uniform & stadium camera flashes
   useFrame(({ clock }, delta) => {
     const t = clock.getElapsedTime();
     const dt = Math.min(0.05, Math.max(0.001, delta));
     const pbTime = playbackRef?.current.timeSec ?? -1;
     const isPlaying = playbackRef?.current.isPlaying ?? false;
+
+    grassWindUniform.value = t;
 
     let nearGoal = false;
     let nearFlashEvent = false;
@@ -938,7 +2210,6 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       verdictAgeSec = Math.max(0, (performance.now() - stadiumVerdict.triggeredAtMs) / 1000);
     }
 
-    // Target crowd bounce amplitude & frequency
     let targetAmp = 0.065;
     let targetSpeedMul = 1.0;
 
@@ -962,8 +2233,15 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     crowdSpeedMulRef.current += (targetSpeedMul - crowdSpeedMulRef.current) * damp;
     crowdPhaseRef.current += dt * crowdSpeedMulRef.current;
 
+    // Upload distant crowd & flag geometry updates at ~24Hz to save CPU/GPU upload bandwidth
+    envAnimAccumRef.current += dt;
+    const shouldUploadEnvAnim = envAnimAccumRef.current >= 0.041;
+    if (shouldUploadEnvAnim) {
+      envAnimAccumRef.current = 0;
+    }
+
     const mesh = crowdRef.current;
-    if (mesh) {
+    if (mesh && shouldUploadEnvAnim) {
       const arr = mesh.instanceMatrix.array as Float32Array;
       const amp = crowdAmpRef.current;
       const phaseAcc = crowdPhaseRef.current;
@@ -974,11 +2252,36 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       mesh.instanceMatrix.needsUpdate = true;
     }
 
-    // Corner Flags
-    for (let i = 0; i < flagRefs.current.length; i++) {
-      const flag = flagRefs.current[i];
-      if (flag) {
-        flag.rotation.y = Math.sin(t * 3.1 + i * 1.4) * 0.28 + 0.3;
+    // Segmented Cloth Corner Flags Waving Smoothly
+    if (shouldUploadEnvAnim) {
+      for (let i = 0; i < cornerFlagBuffers.length; i++) {
+        const flagMesh = flagRefs.current[i];
+        if (flagMesh) {
+          flagMesh.rotation.y = Math.sin(t * 2.1 + i * 1.4) * 0.22 + 0.35;
+        }
+        const buf = cornerFlagBuffers[i];
+        const posAttr = buf.geometry.attributes.position as THREE.BufferAttribute;
+        const arr = posAttr.array as Float32Array;
+        const bX = buf.baseX;
+        const bY = buf.baseY;
+        const count = posAttr.count;
+
+        for (let v = 0; v < count; v++) {
+          const vx = bX[v];
+          const vy = bY[v];
+          const u = Math.max(0, (vx + 0.18) / 0.36);
+          const env = u * u * 0.068 + u * 0.022;
+          const w1 = Math.sin(t * 7.2 - u * 5.2 + vy * 3.5 + i * 1.7);
+          const w2 = Math.sin(t * 11.4 - u * 8.6 - vy * 2.2 + i * 0.9) * 0.32;
+          const zDisp = (w1 + w2) * env;
+          const xPull = -u * u * 0.018 * (0.5 + 0.5 * Math.cos(t * 6.5 + i));
+          const yDrop = -u * 0.014 + Math.sin(t * 5.0 - u * 4.0 + i) * u * 0.01;
+          arr[v * 3] = vx + xPull;
+          arr[v * 3 + 1] = vy + yDrop;
+          arr[v * 3 + 2] = zDisp;
+        }
+        posAttr.needsUpdate = true;
+        buf.geometry.computeVertexNormals();
       }
     }
 
@@ -997,7 +2300,6 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
 
       if (localCycle < pulseWindow) {
         const p = localCycle / pulseWindow;
-        // Sharp flash spike & fast decay
         brightness = Math.sin(p * Math.PI) * (isBurst ? 3.2 : 1.7);
       }
 
@@ -1016,22 +2318,19 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     [-PITCH.HALF_LENGTH, PITCH.HALF_WIDTH],
   ];
 
+  // Positioned cleanly behind the 4 corner bowl roofs
   const floodlightPositions: Array<[number, number, number]> = [
-    [-66, 0, -46],
-    [66, 0, -46],
-    [66, 0, 46],
-    [-66, 0, 46],
+    [-75, 0, -55],
+    [75, 0, -55],
+    [75, 0, 55],
+    [-75, 0, 55],
   ];
 
   const rraPosX = Math.min(34, Math.max(-34, fx));
-  const fogDensity = isMist ? 0.0062 : isDrizzle ? 0.0046 : 0.0036;
-  const fogColor = isMist ? '#081120' : '#060b16';
 
   return (
     <group name="stadium_environment">
-      {/* Night Sky & Atmospheric Stadium Mist */}
-      <color attach="background" args={['#050811']} />
-      <fogExp2 attach="fog" args={[fogColor, fogDensity]} />
+      {/* Night Sky Dome */}
       <mesh geometry={skyDomeGeo}>
         <meshBasicMaterial vertexColors side={THREE.BackSide} fog={false} />
       </mesh>
@@ -1048,8 +2347,8 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
         intensity={2.15}
         color="#f5f9ff"
         castShadow
-        shadow-mapSize-width={2048}
-        shadow-mapSize-height={2048}
+        shadow-mapSize-width={1024}
+        shadow-mapSize-height={1024}
         shadow-camera-near={5}
         shadow-camera-far={95}
         shadow-camera-left={-22}
@@ -1066,7 +2365,7 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
 
       {/* Outer Stadium Track & Turf Runoff Apron */}
       <mesh position={[0, -0.014, 0]} rotation={[-Math.PI * 0.5, 0, 0]} receiveShadow>
-        <planeGeometry args={[146, 102]} />
+        <planeGeometry args={[174, 134]} />
         <meshStandardMaterial
           color="#131b26"
           roughness={isDrizzle ? 0.68 : 0.92}
@@ -1095,11 +2394,29 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
         />
       </mesh>
 
-      {/* Regulation Goals at x = -52.5 and x = +52.5 */}
-      <GoalStructure side={-1} netTexture={netTexture} />
-      <GoalStructure side={1} netTexture={netTexture} />
+      {/* ~3,800 Instanced 3D Grass Blades (Concentrated Around Focus Zone & Right Box) */}
+      <instancedMesh
+        ref={grassRef}
+        args={[grassBladeGeo, grassMaterial, GRASS_BLADE_COUNT]}
+        frustumCulled={false}
+        receiveShadow
+      />
 
-      {/* Corner Flags at All 4 Corners */}
+      {/* Regulation Goals with Deformable Subdivided 3D Nets */}
+      <GoalStructure
+        side={-1}
+        netTexture={netTexture}
+        ballKeyframes={incident.ballKeyframes}
+        playbackRef={playbackRef}
+      />
+      <GoalStructure
+        side={1}
+        netTexture={netTexture}
+        ballKeyframes={incident.ballKeyframes}
+        playbackRef={playbackRef}
+      />
+
+      {/* Segmented Cloth Corner Flags Waving Smoothly at All 4 Corners */}
       {corners.map(([cx, cz], idx) => (
         <group key={`corner_${idx}`} position={[cx, 0, cz]}>
           <mesh position={[0, 0.78, 0]} castShadow>
@@ -1110,19 +2427,20 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
             ref={(el) => {
               flagRefs.current[idx] = el;
             }}
-            position={[0.16, 1.38, 0]}
+            geometry={cornerFlagBuffers[idx].geometry}
+            position={[0.18, 1.4, 0]}
             castShadow
           >
-            <boxGeometry args={[0.32, 0.22, 0.015]} />
             <meshStandardMaterial
               color={idx % 2 === 0 ? incident.homeTeam.kit.primary : '#f97316'}
-              roughness={0.6}
+              roughness={0.62}
+              side={THREE.DoubleSide}
             />
           </mesh>
         </group>
       ))}
 
-      {/* Pitchside Referee Review Area (RRA) Monitor & Stand */}
+      {/* Pitchside Referee Review Area (RRA) Monitor & Stand at z = +35.3 */}
       <PitchsideRraMonitor
         position={[rraPosX, 0, 35.3]}
         texture={rraMonitorTexture}
@@ -1130,14 +2448,18 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
         isOfrActive={jumbotronStatus === 'OFR_REVIEW'}
       />
 
-      {/* Illuminated Perimeter LED Ad Boards */}
-      {([-36.8, 36.8] as const).map((zBoard, idx) => (
-        <mesh
-          key={`led_touch_${idx}`}
-          position={[0, 0.52, zBoard]}
-          rotation={[0, zBoard < 0 ? 0 : Math.PI, 0]}
-        >
-          <boxGeometry args={[109, 1.04, 0.22]} />
+      {/* Far-Touchline Technical Areas, Team Dugouts & Central Players' Tunnel (z = -35.8..-39.5) */}
+      <TeamDugoutAssembly centerX={-11.5} kit={incident.homeTeam.kit} label="home" />
+      <TeamDugoutAssembly centerX={11.5} kit={incident.awayTeam.kit} label="away" />
+      <PlayersTunnelPortal
+        homeAccent={incident.homeTeam.kit.primary}
+        statusAccent={statusAccentHex}
+      />
+
+      {/* Illuminated Perimeter LED Ad Boards (North Split Around Technical & Tunnel Zone) */}
+      {([-36.5, 36.5] as const).map((xSeg, idx) => (
+        <mesh key={`led_north_${idx}`} position={[xSeg, 0.52, -36.8]}>
+          <boxGeometry args={[36, 1.04, 0.22]} />
           <meshStandardMaterial
             map={ledTexture}
             emissive="#ffffff"
@@ -1147,13 +2469,23 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
           />
         </mesh>
       ))}
+      <mesh position={[0, 0.52, 36.8]} rotation={[0, Math.PI, 0]}>
+        <boxGeometry args={[109, 1.04, 0.22]} />
+        <meshStandardMaterial
+          map={ledTexture}
+          emissive="#ffffff"
+          emissiveMap={ledTexture}
+          emissiveIntensity={0.48}
+          roughness={0.3}
+        />
+      </mesh>
       {([-57.8, 57.8] as const).map((xBoard, idx) => (
         <mesh
           key={`led_goal_${idx}`}
           position={[xBoard, 0.46, 0]}
           rotation={[0, xBoard < 0 ? Math.PI * 0.5 : -Math.PI * 0.5, 0]}
         >
-          <boxGeometry args={[73, 0.92, 0.22]} />
+          <boxGeometry args={[70, 0.92, 0.22]} />
           <meshStandardMaterial
             map={ledTexture}
             emissive="#ffffff"
@@ -1164,100 +2496,69 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
         </mesh>
       ))}
 
-      {/* Multi-Tiered Stadium Grandstands (4 Sides) */}
-      {([-1, 1] as const).map((sideZ) => (
-        <group key={`stand_z_${sideZ}`}>
-          {/* Lower Seating Bowl */}
-          <mesh
-            position={[0, 5.2, sideZ * 52]}
-            rotation={[sideZ * 0.48, 0, 0]}
-            receiveShadow
-          >
-            <boxGeometry args={[112, 1.5, 22]} />
-            <meshStandardMaterial color="#182030" roughness={0.85} />
-          </mesh>
-          {/* Upper Tier Bowl */}
-          <mesh
-            position={[0, 14.5, sideZ * 62.5]}
-            rotation={[sideZ * 0.52, 0, 0]}
-          >
-            <boxGeometry args={[116, 1.4, 16]} />
-            <meshStandardMaterial color="#141c2b" roughness={0.85} />
-          </mesh>
-          {/* Illuminated Tier Fascia Ribbon */}
-          <mesh position={[0, 10.6, sideZ * 56.2]}>
-            <boxGeometry args={[110, 0.75, 0.4]} />
-            <meshStandardMaterial
-              color={incident.homeTeam.kit.primary}
-              emissive={incident.homeTeam.kit.primary}
-              emissiveIntensity={0.55}
-            />
-          </mesh>
-          {/* Cantilever Roof */}
-          <mesh position={[0, 24.5, sideZ * 58.5]} rotation={[-sideZ * 0.08, 0, 0]}>
-            <boxGeometry args={[120, 0.9, 26]} />
-            <meshStandardMaterial color="#0f172a" metalness={0.4} roughness={0.6} />
-          </mesh>
-        </group>
-      ))}
+      {/* Seamless 360-Degree Multi-Tiered Bowl Geometry (4 Straight Stands + 4 Corner Quadrants) */}
+      <mesh geometry={bowlConcreteGeo} receiveShadow>
+        <meshStandardMaterial color="#161f2f" roughness={0.86} metalness={0.08} />
+      </mesh>
 
-      {([-1, 1] as const).map((sideX) => (
-        <group key={`stand_x_${sideX}`}>
-          {/* Lower Seating Bowl */}
-          <mesh
-            position={[sideX * 70, 5.2, 0]}
-            rotation={[0, 0, -sideX * 0.48]}
-            receiveShadow
-          >
-            <boxGeometry args={[21, 1.5, 76]} />
-            <meshStandardMaterial color="#182030" roughness={0.85} />
-          </mesh>
-          {/* Upper Tier Bowl */}
-          <mesh
-            position={[sideX * 80.5, 14.5, 0]}
-            rotation={[0, 0, -sideX * 0.52]}
-          >
-            <boxGeometry args={[15, 1.4, 80]} />
-            <meshStandardMaterial color="#141c2b" roughness={0.85} />
-          </mesh>
-          {/* Fascia Ribbon */}
-          <mesh position={[sideX * 74, 10.6, 0]}>
-            <boxGeometry args={[0.4, 0.75, 74]} />
-            <meshStandardMaterial
-              color={sideX === 1 ? incident.awayTeam.kit.primary : incident.homeTeam.kit.primary}
-              emissive={sideX === 1 ? incident.awayTeam.kit.primary : incident.homeTeam.kit.primary}
-              emissiveIntensity={0.55}
-            />
-          </mesh>
-          {/* Roof */}
-          <mesh position={[sideX * 76.5, 24.5, 0]} rotation={[0, 0, sideX * 0.08]}>
-            <boxGeometry args={[24, 0.9, 86]} />
-            <meshStandardMaterial color="#0f172a" metalness={0.4} roughness={0.6} />
-          </mesh>
-        </group>
-      ))}
+      {/* Continuous Illuminated Tier Fascia Ribbon */}
+      <mesh geometry={fasciaRibbonGeo}>
+        <meshStandardMaterial
+          color={incident.homeTeam.kit.primary}
+          emissive={incident.homeTeam.kit.primary}
+          emissiveIntensity={0.62}
+        />
+      </mesh>
+
+      {/* Continuous Cantilever Roof Canopy Deck */}
+      <mesh geometry={roofCanopyGeo}>
+        <meshStandardMaterial color="#0d1524" metalness={0.48} roughness={0.55} />
+      </mesh>
+
+      {/* Structural Roof Cantilever Trusses, Diagonal Chords & Perimeter Ring Truss */}
+      <instancedMesh
+        ref={trussRef}
+        args={[undefined, undefined, roofTrussMatrices.length]}
+        frustumCulled={false}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial color="#273449" metalness={0.78} roughness={0.34} />
+      </instancedMesh>
+
+      {/* Illuminated Stadium Ring Catwalk (Suspended Structural Beam + Glowing LED Strip) */}
+      <mesh geometry={catwalkBeamGeo}>
+        <meshStandardMaterial color="#1a2538" metalness={0.72} roughness={0.36} />
+      </mesh>
+      <mesh geometry={catwalkLedGeo}>
+        <meshStandardMaterial
+          color={catwalkLedHex}
+          emissive={catwalkLedHex}
+          emissiveIntensity={1.45}
+          toneMapped={false}
+        />
+      </mesh>
 
       {/* Dual Live Stadium Jumbotrons (East Goal Roof & North Stand Roof) */}
       <StadiumJumbotron
-        position={[64, 24.5, 0]}
+        position={[69.5, 24.55, 0]}
         rotationY={-Math.PI * 0.5}
         texture={jumbotronTexture}
         accentColor={statusAccentHex}
       />
       <StadiumJumbotron
-        position={[0, 24.5, -55]}
+        position={[0, 24.95, -55]}
         rotationY={0}
         texture={jumbotronTexture}
         accentColor={statusAccentHex}
       />
 
-      {/* InstancedMesh Animated 3D Crowd (~3,200 Spectators) */}
+      {/* InstancedMesh Animated 3D Crowd (~3,500 Spectators Across Stands & Corners) */}
       <instancedMesh
         ref={crowdRef}
         args={[undefined, undefined, crowdSeats.length]}
         frustumCulled={false}
       >
-        <capsuleGeometry args={[0.24, 0.55, 4, 6]} />
+        <capsuleGeometry args={[0.24, 0.55, 2, 4]} />
         <meshStandardMaterial roughness={0.78} metalness={0.05} />
       </instancedMesh>
 
@@ -1279,7 +2580,7 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       {/* Atmospheric Mist / Drizzle Motes & Floodlight Rain Streaks */}
       <StadiumAtmosphereParticles weather={weather} focusCenter={incident.focusCenter} />
 
-      {/* 4 Corner Floodlight Pylons + Volumetric Cones + Anamorphic Glare */}
+      {/* 4 Corner Floodlight Pylons + Angle-Responsive Volumetric Cones */}
       {floodlightPositions.map((pos, idx) => (
         <FloodlightPylon
           key={`pylon_${idx}`}

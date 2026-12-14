@@ -13,28 +13,14 @@ import {
   Zap,
 } from 'lucide-react';
 import { BlitzCategoryFilter } from '../types/ui';
-import { CareerStats, EvaluatedVerdict, VarCategory } from '../types/var';
+import { CareerStats, EvaluatedVerdict } from '../types/var';
+import { formatCategoryBadge, getGradeBadgeClasses } from './varUiHelpers';
 
 export interface MatchdaySummaryModalProps {
   career: CareerStats;
   onStartNewMatchday: () => void;
   onStartBlitz: (category?: BlitzCategoryFilter) => void;
   onClose: () => void;
-}
-
-function getCategoryChip(category: VarCategory): { label: string; classes: string } {
-  switch (category) {
-    case 'offside':
-      return { label: 'OFFSIDE', classes: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40' };
-    case 'penalty':
-      return { label: 'PENALTY', classes: 'bg-amber-500/15 text-amber-300 border-amber-500/40' };
-    case 'handball':
-      return { label: 'HANDBALL', classes: 'bg-orange-500/15 text-orange-300 border-orange-500/40' };
-    case 'red_card':
-      return { label: 'RED CARD', classes: 'bg-rose-500/15 text-rose-300 border-rose-500/40' };
-    case 'goal_line':
-      return { label: 'BYLINE', classes: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' };
-  }
 }
 
 function computeGradeFromAvg(
@@ -47,22 +33,6 @@ function computeGradeFromAvg(
   if (avgScore >= 68 && accuracyPct >= 60) return 'B';
   if (avgScore >= 50) return 'C';
   return 'F';
-}
-
-function getGradeColor(grade: EvaluatedVerdict['kmiGrade'] | '--'): string {
-  switch (grade) {
-    case 'A+':
-    case 'A':
-      return 'bg-emerald-500/20 text-emerald-300 border-emerald-400/60';
-    case 'B':
-      return 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60';
-    case 'C':
-      return 'bg-amber-500/20 text-amber-300 border-amber-400/60';
-    case 'F':
-      return 'bg-rose-500/20 text-rose-300 border-rose-500/60';
-    case '--':
-      return 'bg-slate-800 text-slate-400 border-slate-600/50';
-  }
 }
 
 export const MatchdaySummaryModal: React.FC<MatchdaySummaryModalProps> = ({
@@ -110,7 +80,13 @@ export const MatchdaySummaryModal: React.FC<MatchdaySummaryModalProps> = ({
   if (count > 0 && !isComplete) {
     pressHeadline = `MATCHDAY #${matchdayNumber} IN PROGRESS (${count}/${targetMatches} CHECKS LOGGED)`;
     pressSummary = `Current accuracy ${accuracyPct}% across ${count} fixture(s) with ${avgDelaySec}s average review delay. Complete ${targetMatches - count} more check(s) to seal this weekend's KMI Observer Report.`;
-  } else if (isComplete && observerRating !== null && accuracyPct !== null && avgDelaySec !== null && avgTrust !== null) {
+  } else if (
+    isComplete &&
+    observerRating !== null &&
+    accuracyPct !== null &&
+    avgDelaySec !== null &&
+    avgTrust !== null
+  ) {
     if (accuracyPct === 100 && avgDelaySec <= 45) {
       pressHeadline = 'PGMOL COMMENDATION: STOCKLEY PARK GOLD STANDARD';
       pressSummary = `Flawless 5/5 matchday weekend with ${avgDelaySec}s average turnaround and ${avgTrust}% stadium Fan Trust. Broadcasters and managers praised the transparent, swift protocol execution.`;
@@ -209,7 +185,7 @@ export const MatchdaySummaryModal: React.FC<MatchdaySummaryModalProps> = ({
             </div>
 
             <div
-              className={`border rounded-sm p-3 flex flex-col justify-between ${getGradeColor(
+              className={`border rounded-sm p-3 flex flex-col justify-between ${getGradeBadgeClasses(
                 overallGrade
               )}`}
             >
@@ -271,7 +247,7 @@ export const MatchdaySummaryModal: React.FC<MatchdaySummaryModalProps> = ({
                   );
                 }
 
-                const cat = getCategoryChip(entry.category);
+                const cat = formatCategoryBadge(entry.category);
                 return (
                   <div
                     key={`${entry.incidentId}-${idx}`}
@@ -284,7 +260,7 @@ export const MatchdaySummaryModal: React.FC<MatchdaySummaryModalProps> = ({
                       <span
                         className={`px-1.5 py-[1px] border rounded-[2px] font-mono text-[9px] font-bold shrink-0 ${cat.classes}`}
                       >
-                        {cat.label}
+                        {cat.shortLabel}
                       </span>
                       {entry.isProcedural && (
                         <span className="px-1.5 py-[1px] bg-violet-500/15 border border-violet-400/40 text-violet-300 rounded-[2px] font-mono text-[9px] font-bold shrink-0">
@@ -307,7 +283,7 @@ export const MatchdaySummaryModal: React.FC<MatchdaySummaryModalProps> = ({
                         {entry.verdict.totalScore}/100
                       </span>
                       <span
-                        className={`px-2 py-0.5 border rounded-[2px] text-[10px] font-extrabold flex items-center gap-1 ${getGradeColor(
+                        className={`px-2 py-0.5 border rounded-[2px] text-[10px] font-extrabold flex items-center gap-1 ${getGradeBadgeClasses(
                           entry.verdict.kmiGrade
                         )}`}
                       >

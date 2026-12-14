@@ -139,6 +139,48 @@ export function deriveTimelineEvents(incident: VarIncident): TimelineEvent[] {
           fx: 'shock_ring',
         });
         break;
+
+      case 'dogso': {
+        const isHoldOrShove =
+          truth.summaryTitle.toLowerCase().includes('upgrade') ||
+          truth.technicalExplanation.toLowerCase().includes('pull') ||
+          truth.technicalExplanation.toLowerCase().includes('shove');
+        pushEvent({
+          frame: cf,
+          type: isHoldOrShove ? 'impact' : 'tackle',
+          label: isHoldOrShove
+            ? 'DOGSO Upper-Body Hold / Shove'
+            : 'DOGSO Breakaway Challenge Point',
+          pos: focusPos,
+          intensity: 0.98,
+          sound: 'slide',
+          fx: 'shock_ring',
+        });
+        break;
+      }
+
+      case 'penalty_procedure': {
+        const isSameAsKick =
+          truth.kickFrame !== undefined && Math.abs(cf - truth.kickFrame) <= 2;
+        pushEvent({
+          frame: cf,
+          type: truth.kickFrame === undefined ? 'kick' : 'impact',
+          label: isSameAsKick
+            ? 'Law 14 Kick-Point Line & Encroachment Check'
+            : 'Penalty Procedure Infringement Point',
+          pos: focusPos,
+          intensity: 0.95,
+          sound: isSameAsKick ? 'whistle' : 'chime',
+          fx: 'chalk_dust',
+        });
+        break;
+      }
+
+      default: {
+        const _exhaustive: never = incident.category;
+        void _exhaustive;
+        break;
+      }
     }
   }
 
@@ -158,7 +200,10 @@ export function deriveTimelineEvents(incident: VarIncident): TimelineEvent[] {
         });
       } else if (
         (kf.preset === 'slideTackle' || kf.preset === 'lungeTackle') &&
-        (incident.category === 'red_card' || incident.category === 'penalty' || incident.category === 'goal_line') &&
+        (incident.category === 'red_card' ||
+          incident.category === 'penalty' ||
+          incident.category === 'goal_line' ||
+          incident.category === 'dogso') &&
         (truth.contactFrame === undefined || Math.abs(frame - truth.contactFrame) > 4)
       ) {
         pushEvent({
@@ -205,6 +250,7 @@ export function deriveTimelineEvents(incident: VarIncident): TimelineEvent[] {
     let bestCrossbarScore = Infinity;
     let goalCrossFrame = -1;
     let goalCrossPos: [number, number, number] | null = null;
+    let netBackFrame = -1;
 
     let prevBall = evaluateBallState(incident.ballKeyframes, 0);
     for (let f = 1; f <= totalFrames; f++) {
@@ -232,6 +278,11 @@ export function deriveTimelineEvents(incident: VarIncident): TimelineEvent[] {
         goalCrossPos = [bx, by, bz];
       }
 
+      // Ball enters back of goal netting (x >= 53.0) inside goal posts
+      if (netBackFrame < 0 && bx >= 53.0 && Math.abs(bz) < 3.66 && by < 2.44) {
+        netBackFrame = f;
+      }
+
       prevBall = currBall;
     }
 
@@ -249,13 +300,14 @@ export function deriveTimelineEvents(incident: VarIncident): TimelineEvent[] {
     }
 
     if (goalCrossFrame >= 0 && goalCrossPos) {
+      const enteredNetBack = goalCrossPos[0] >= 53.0 || netBackFrame >= 0;
       pushEvent({
         frame: goalCrossFrame,
         type: 'goal',
         label: 'Ball Crosses Goal Line',
         pos: goalCrossPos,
         intensity: 0.95,
-        sound: 'whistle',
+        sound: enteredNetBack ? 'net' : 'whistle',
         fx: 'shock_ring',
       });
     }

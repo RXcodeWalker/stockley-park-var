@@ -136,7 +136,14 @@ export interface CameraPreset {
   recommended?: boolean;
 }
 
-export type VarCategory = 'offside' | 'penalty' | 'red_card' | 'goal_line' | 'handball';
+export type VarCategory =
+  | 'offside'
+  | 'penalty'
+  | 'red_card'
+  | 'goal_line'
+  | 'handball'
+  | 'dogso'
+  | 'penalty_procedure';
 
 export interface OnFieldCall {
   decision: string;
@@ -160,6 +167,7 @@ export interface ToolAvailability {
   goalBylineLaser: boolean;
   saotSkeleton: boolean;
   contactMarker: boolean;
+  gltReplay?: boolean;
 }
 
 export interface OffsideTruth {
@@ -173,6 +181,15 @@ export interface OffsideTruth {
   attackerActorId: string;
 }
 
+export interface GltTruth {
+  isGoal: boolean;
+  marginMm: number; // positive = whole ball crossed goal line by +X mm; negative = short by |X| mm
+  goalLineX: number; // typically PITCH.RIGHT_GOAL_LINE_X (52.50)
+  ballCenterPos: [number, number, number];
+  keyFrame: number;
+  headline: string;
+}
+
 export interface GroundTruth {
   correctRulingId: string;
   preferredActionType: VarActionType;
@@ -184,6 +201,7 @@ export interface GroundTruth {
   keyCameraIds: CameraId[];
   needsRealTimeCheck?: boolean;
   offsideTruth?: OffsideTruth;
+  gltTruth?: GltTruth;
   spatialTruth?: {
     label: string;
     measuredValue: string;
@@ -229,7 +247,16 @@ export interface TimelineEvent {
   label: string;
   pos?: [number, number, number];
   intensity?: number;
-  sound?: 'kick' | 'slide' | 'clang' | 'whistle' | 'chime' | 'gasp';
+  sound?:
+    | 'kick'
+    | 'slide'
+    | 'clang'
+    | 'whistle'
+    | 'chime'
+    | 'gasp'
+    | 'net'
+    | 'cheer'
+    | 'squelch';
   fx?: 'turf_divot' | 'water_spray' | 'shock_ring' | 'chalk_dust';
 }
 
@@ -239,6 +266,16 @@ export interface AppPhaseInfo {
   frame: number;
   focusCenter: [number, number, number];
   description: string;
+}
+
+export interface LiveMatchWatchConfig {
+  sequenceId: string;
+  offenceWindowStartSec: number;
+  offenceWindowEndSec: number;
+  optimalStopSec: number;
+  hasActionableOffence: boolean;
+  decoyEvents?: { timeSec: number; label: string }[];
+  broadcastTicker: string;
 }
 
 export type WeatherCondition = 'clear' | 'drizzle' | 'mist';
@@ -277,6 +314,7 @@ export interface VarIncident {
   blitzSeed?: number;
   appPhases?: AppPhaseInfo[];
   timelineEvents?: TimelineEvent[];
+  liveWatch?: LiveMatchWatchConfig;
 }
 
 export type ActiveVarTool =
@@ -294,6 +332,7 @@ export interface CalibrationState {
   attackerPoint: [number, number, number] | null;
   saotEnabled: boolean;
   lineLaserEnabled: boolean;
+  gltReplayActive?: boolean;
   pinnedContacts: { frame: number; pos: [number, number, number]; label: string }[];
 }
 
@@ -323,6 +362,44 @@ export interface EvaluatedVerdict {
   checkSec?: number;
 }
 
+export interface LiveWatchEvaluation {
+  sequenceId: string;
+  stoppedPlay: boolean;
+  stopTimeSec: number | null;
+  reactionDeltaSec: number | null;
+  timingGrade: 'INSTANT' | 'GOOD' | 'EARLY' | 'LATE' | 'MISSED' | 'CLEAN_HOLD';
+  timingScore: number;
+  timingNote: string;
+  combinedScore: number;
+}
+
+export type AcademyDrillId =
+  | 'parallax_trap'
+  | 'force_audit'
+  | 'box_boundary'
+  | 'handball_silhouette';
+
+export interface AcademyDrillResult {
+  drillId: AcademyDrillId;
+  bestScore: number;
+  roundsPassed: number;
+  totalRounds: number;
+  medal: 'GOLD' | 'SILVER' | 'BRONZE' | 'NONE';
+  completedAtIso: string;
+}
+
+export interface AcademyDrillDefinition {
+  id: AcademyDrillId;
+  title: string;
+  subtitle: string;
+  description: string;
+  category: VarCategory;
+  durationSec: number;
+  roundCount: number;
+  keySkillHint: string;
+  recommendedRuleFocus: string;
+}
+
 export interface MatchdayEntry {
   incidentId: string;
   title: string;
@@ -348,6 +425,9 @@ export interface CareerStats {
   blitzCompleted?: number;
   blitzCorrect?: number;
   matchday?: MatchdayWeekendState;
+  academyResults?: Record<string, AcademyDrillResult>;
+  liveWatchCompleted?: number;
+  liveWatchBestScore?: number;
 }
 
 export type JumbotronStatus =

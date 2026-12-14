@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, Keyboard, ShieldAlert, Sparkles, X } from 'lucide-react';
 import { soundEngine } from './audio/soundEngine';
+import { AcademyModal } from './components/AcademyModal';
 import { BroadcastHud } from './components/BroadcastHud';
 import { CalibrationToolsPanel } from './components/CalibrationToolsPanel';
 import { CameraDeck } from './components/CameraDeck';
@@ -11,20 +12,33 @@ import { HeaderBar } from './components/HeaderBar';
 import { MatchdaySummaryModal } from './components/MatchdaySummaryModal';
 import { PlaybackConsole } from './components/PlaybackConsole';
 import { VerdictReportModal } from './components/VerdictReportModal';
+import { ACADEMY_DRILLS, getIncidentForAcademyDrill } from './data/academyDrills';
 import { INCIDENTS, getIncidentById } from './data/incidents';
+import {
+  LIVE_WATCH_SEQUENCES,
+  evaluateLiveWatchTiming,
+} from './data/liveWatchSequences';
 import { generateProceduralIncident } from './engine/incidentGenerator';
 import { deriveTimelineEvents } from './engine/timelineEvents';
 import { createEmptyMatchday, evaluateVarDecision } from './engine/verdictEvaluator';
 import { VarViewportCanvas } from './three/VarViewportCanvas';
 import {
+  AcademySessionState,
   BlitzCategoryFilter,
   BroadcastOverlaySettings,
+  GamePlayMode,
+  GuidedStepStatus,
   HoverCalibrationReadout,
+  LiveWatchSessionState,
+  OperatorMode,
   PlaybackRefState,
   ViewMode,
   ViewportZoomState,
 } from './types/ui';
 import {
+  AcademyDrillDefinition,
+  AcademyDrillId,
+  AcademyDrillResult,
   ActiveVarTool,
   CalibrationState,
   CameraId,
@@ -39,6 +53,7 @@ import {
 
 const CAREER_STORAGE_KEY = 'stockley_park_var_career_v1';
 const TOUR_STORAGE_KEY = 'stockley_park_var_tour_done_v1';
+const OPERATOR_MODE_STORAGE_KEY = 'stockley_park_var_operator_mode_v1';
 
 const INITIAL_CAREER: CareerStats = {
   completedIds: [],
@@ -48,6 +63,9 @@ const INITIAL_CAREER: CareerStats = {
   blitzCompleted: 0,
   blitzCorrect: 0,
   matchday: createEmptyMatchday(1),
+  academyResults: {},
+  liveWatchCompleted: 0,
+  liveWatchBestScore: 0,
 };
 
 function loadCareerStats(): CareerStats {
@@ -75,10 +93,65 @@ function loadCareerStats(): CareerStats {
               completedAtIso: md.completedAtIso ?? null,
             }
           : createEmptyMatchday(1),
+      academyResults:
+        parsed.academyResults && typeof parsed.academyResults === 'object'
+          ? parsed.academyResults
+          : {},
+      liveWatchCompleted:
+        typeof parsed.liveWatchCompleted === 'number' ? parsed.liveWatchCompleted : 0,
+      liveWatchBestScore:
+        typeof parsed.liveWatchBestScore === 'number' ? parsed.liveWatchBestScore : 0,
     };
   } catch {
     return INITIAL_CAREER;
   }
+}
+
+function loadOperatorMode(): OperatorMode {
+  try {
+    return localStorage.getItem(OPERATOR_MODE_STORAGE_KEY) === 'pro' ? 'pro' : 'standard';
+  } catch {
+    return 'standard';
+  }
+}
+
+function saveOperatorMode(mode: OperatorMode): void {
+  try {
+    localStorage.setItem(OPERATOR_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function buildAcademyDrillResult(
+  drill: AcademyDrillDefinition,
+  roundScores: number[],
+  roundsPassed: number,
+  remainingSec: number
+): AcademyDrillResult {
+  const sum = roundScores.reduce((acc, s) => acc + s, 0);
+  const baseAvg = sum / Math.max(1, drill.roundCount);
+  const completedAll = roundScores.length >= drill.roundCount;
+  const timeBonus = completedAll && remainingSec > 0 ? Math.min(4, Math.floor(remainingSec / 12)) : 0;
+  const bestScore = Math.max(0, Math.min(100, Math.round(baseAvg + timeBonus)));
+
+  let medal: AcademyDrillResult['medal'] = 'NONE';
+  if (bestScore >= 85 && roundsPassed === drill.roundCount) {
+    medal = 'GOLD';
+  } else if (bestScore >= 70 && roundsPassed >= Math.min(2, drill.roundCount)) {
+    medal = 'SILVER';
+  } else if (roundsPassed >= 1 || bestScore >= 50) {
+    medal = 'BRONZE';
+  }
+
+  return {
+    drillId: drill.id,
+    bestScore,
+    roundsPassed,
+    totalRounds: drill.roundCount,
+    medal,
+    completedAtIso: new Date().toISOString(),
+  };
 }
 
 function shouldShowFirstRunTour(): boolean {
@@ -108,6 +181,7 @@ function createInitialCalibration(incident: VarIncident): CalibrationState {
     lineLaserEnabled:
       incident.toolsEnabled.boxLineLaser || incident.toolsEnabled.goalBylineLaser,
     pinnedContacts: [],
+    gltReplayActive: false,
   };
 }
 
@@ -192,23 +266,35 @@ function buildStadiumVerdictState(
 
 export const App: React.FC = () => {
   const [currentIncidentId, setCurrentIncidentId] = useState<string>(INCIDENTS[0].id);
-  const [activeProceduralIncident, setActiveProceduralIncident] =
+  const [activeCustomIncident, setActiveCustomIncident] =
     useState<VarIncident | null>(null);
   const [lastBlitzFilter, setLastBlitzFilter] = useState<BlitzCategoryFilter>('mixed');
+  const lastCuratedIdRef = useRef<string>(INCIDENTS[0].id);
+
+  const [playMode, setPlayMode] = useState<GamePlayMode>('review');
+  const [liveWatchSequenceIndex, setLiveWatchSequenceIndex] = useState<number>(0);
+  const [liveWatchSession, setLiveWatchSession] =
+    useState<LiveWatchSessionState | null>(null);
+  const [academySession, setAcademySession] =
+    useState<AcademySessionState | null>(null);
+  const [showAcademyModal, setShowAcademyModal] = useState<boolean>(false);
+  const academySessionNonceRef = useRef<number>(1);
+  const academyAdvanceTimerRef = useRef<number | null>(null);
 
   const incident = useMemo(() => {
     if (
-      activeProceduralIncident &&
-      activeProceduralIncident.id === currentIncidentId
+      activeCustomIncident &&
+      activeCustomIncident.id === currentIncidentId
     ) {
-      return activeProceduralIncident;
+      return activeCustomIncident;
     }
     return getIncidentById(currentIncidentId);
-  }, [activeProceduralIncident, currentIncidentId]);
+  }, [activeCustomIncident, currentIncidentId]);
 
   const timelineEvents = useMemo(() => deriveTimelineEvents(incident), [incident]);
 
   const [career, setCareer] = useState<CareerStats>(() => loadCareerStats());
+  const [operatorMode, setOperatorMode] = useState<OperatorMode>(() => loadOperatorMode());
   const [verdict, setVerdict] = useState<EvaluatedVerdict | null>(null);
   const [verdictModalOpen, setVerdictModalOpen] = useState<boolean>(false);
   const [stadiumVerdict, setStadiumVerdict] = useState<StadiumVerdictState | null>(null);
@@ -222,7 +308,9 @@ export const App: React.FC = () => {
 
   const [muted, setMuted] = useState(false);
   const [cinemaMode, setCinemaMode] = useState(false);
-  const [showRadar, setShowRadar] = useState(true);
+  const [freeOrbit, setFreeOrbit] = useState(false);
+  const [commsDismissed, setCommsDismissed] = useState(false);
+  const [showRadar, setShowRadar] = useState<boolean>(() => loadOperatorMode() === 'pro');
   const [broadcastOverlay, setBroadcastOverlay] = useState<BroadcastOverlaySettings>({
     enabled: false,
     focusPeaking: false,
@@ -274,9 +362,19 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const clearAcademyAdvanceTimer = useCallback(() => {
+    if (academyAdvanceTimerRef.current !== null) {
+      window.clearTimeout(academyAdvanceTimerRef.current);
+      academyAdvanceTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
-    return () => clearVerdictRevealTimer();
-  }, [clearVerdictRevealTimer]);
+    return () => {
+      clearVerdictRevealTimer();
+      clearAcademyAdvanceTimer();
+    };
+  }, [clearVerdictRevealTimer, clearAcademyAdvanceTimer]);
 
   // Persist career stats
   useEffect(() => {
@@ -302,6 +400,7 @@ export const App: React.FC = () => {
   const resetForIncident = useCallback(
     (targetIncident: VarIncident) => {
       clearVerdictRevealTimer();
+      clearAcademyAdvanceTimer();
       const firstCam = targetIncident.cameras[0]?.id ?? 'cam1_wide';
       playbackRef.current = {
         frame: 0,
@@ -313,6 +412,7 @@ export const App: React.FC = () => {
       setIsPlaying(true);
       setSpeed(1.0);
       setViewMode('single');
+      setFreeOrbit(false);
       setActiveCameraId(firstCam);
       setDualCameraIds(getDefaultDualCameraIds(targetIncident));
       setQuadCameraIds(getDefaultQuadCameraIds(targetIncident));
@@ -327,17 +427,22 @@ export const App: React.FC = () => {
       setVerdictModalOpen(false);
       setStadiumVerdict(null);
     },
-    [clearVerdictRevealTimer]
+    [clearVerdictRevealTimer, clearAcademyAdvanceTimer]
   );
 
   const handleSelectIncident = useCallback(
     (incidentId: string) => {
       const next = getIncidentById(incidentId);
-      setActiveProceduralIncident(null);
+      lastCuratedIdRef.current = next.id;
+      setPlayMode('review');
+      setLiveWatchSession(null);
+      setAcademySession(null);
+      setActiveCustomIncident(null);
       setCurrentIncidentId(next.id);
       resetForIncident(next);
       setShowCaseSelector(false);
       setShowMatchdaySummary(false);
+      setShowAcademyModal(false);
       soundEngine.playCameraCut();
     },
     [resetForIncident]
@@ -347,11 +452,15 @@ export const App: React.FC = () => {
     (category: BlitzCategoryFilter = 'mixed') => {
       const next = generateProceduralIncident(category);
       setLastBlitzFilter(category);
-      setActiveProceduralIncident(next);
+      setPlayMode('review');
+      setLiveWatchSession(null);
+      setAcademySession(null);
+      setActiveCustomIncident(next);
       setCurrentIncidentId(next.id);
       resetForIncident(next);
       setShowCaseSelector(false);
       setShowMatchdaySummary(false);
+      setShowAcademyModal(false);
       soundEngine.playCameraCut();
     },
     [resetForIncident]
@@ -361,12 +470,119 @@ export const App: React.FC = () => {
     handleStartBlitz(lastBlitzFilter);
   }, [handleStartBlitz, lastBlitzFilter]);
 
+  const handleStartLiveWatch = useCallback(
+    (sequenceId?: string) => {
+      const foundIdx = sequenceId
+        ? LIVE_WATCH_SEQUENCES.findIndex((s) => s.id === sequenceId)
+        : liveWatchSequenceIndex;
+      const idx = foundIdx >= 0 ? foundIdx : 0;
+      const next = LIVE_WATCH_SEQUENCES[idx];
+      setLiveWatchSequenceIndex(idx);
+      setPlayMode('live_watch');
+      setAcademySession(null);
+      setActiveCustomIncident(next);
+      setCurrentIncidentId(next.id);
+      resetForIncident(next);
+      setLiveWatchSession({
+        active: true,
+        phase: 'watching',
+        stopTimeSec: null,
+        stopFrame: null,
+        timingResult: null,
+      });
+      setShowCaseSelector(false);
+      setShowMatchdaySummary(false);
+      setShowAcademyModal(false);
+      soundEngine.playWhistle();
+      soundEngine.playCrowdChantSwell(6);
+    },
+    [liveWatchSequenceIndex, resetForIncident]
+  );
+
+  const handleStopPlayLiveWatch = useCallback(() => {
+    if (
+      playMode !== 'live_watch' ||
+      !liveWatchSession?.active ||
+      liveWatchSession.phase !== 'watching'
+    ) {
+      return;
+    }
+    const stopTimeSec = Math.round(playbackRef.current.timeSec * 100) / 100;
+    const stopFrame = playbackRef.current.frame;
+    playbackRef.current.isPlaying = false;
+    setIsPlaying(false);
+    setLiveWatchSession((prev) =>
+      prev
+        ? {
+            ...prev,
+            phase: 'stopped_checking',
+            stopTimeSec,
+            stopFrame,
+          }
+        : prev
+    );
+    soundEngine.playWhistle();
+    soundEngine.playRadioSquelch(true);
+  }, [playMode, liveWatchSession]);
+
+  const handleNextLiveWatch = useCallback(() => {
+    const nextIdx = (liveWatchSequenceIndex + 1) % LIVE_WATCH_SEQUENCES.length;
+    setLiveWatchSequenceIndex(nextIdx);
+    handleStartLiveWatch(LIVE_WATCH_SEQUENCES[nextIdx].id);
+  }, [liveWatchSequenceIndex, handleStartLiveWatch]);
+
+  const handleStartAcademyDrill = useCallback(
+    (drillId: AcademyDrillId) => {
+      const drill =
+        ACADEMY_DRILLS.find((d) => d.id === drillId) ?? ACADEMY_DRILLS[0];
+      academySessionNonceRef.current += 1;
+      const firstIncident = getIncidentForAcademyDrill(
+        drill.id,
+        0,
+        academySessionNonceRef.current
+      );
+      setPlayMode('academy');
+      setLiveWatchSession(null);
+      setActiveCustomIncident(firstIncident);
+      setCurrentIncidentId(firstIncident.id);
+      resetForIncident(firstIncident);
+      setAcademySession({
+        active: true,
+        drill,
+        roundIndex: 0,
+        totalRounds: drill.roundCount,
+        remainingSec: drill.durationSec,
+        roundScores: [],
+        roundsPassed: 0,
+        lastRoundFeedback: null,
+        finishedResult: null,
+      });
+      setShowAcademyModal(false);
+      setShowCaseSelector(false);
+      setShowMatchdaySummary(false);
+      soundEngine.playCameraCut();
+      soundEngine.playRadioSquelch(true);
+    },
+    [resetForIncident]
+  );
+
+  const handleExitSpecialMode = useCallback(() => {
+    handleSelectIncident(lastCuratedIdRef.current || INCIDENTS[0].id);
+  }, [handleSelectIncident]);
+
   const anyModalOpen =
     verdictModalOpen ||
     showCaseSelector ||
     showProtocolGuide ||
     showMatchdaySummary ||
+    showAcademyModal ||
     showTour;
+
+  const liveWatchWatching = Boolean(
+    playMode === 'live_watch' &&
+      liveWatchSession?.active &&
+      liveWatchSession.phase === 'watching'
+  );
 
   // Dynamic stadium anticipation tension during active check
   useEffect(() => {
@@ -374,10 +590,31 @@ export const App: React.FC = () => {
     soundEngine.setCheckTension(active, elapsedSec);
   }, [verdict, stadiumVerdict, anyModalOpen, elapsedSec]);
 
+  // Handle Live Watch reaching the end of the sequence without Stop Play
+  const handleLiveWatchClipEnded = useCallback(() => {
+    setIsPlaying(false);
+    setLiveWatchSession((prev) =>
+      prev && prev.phase === 'watching'
+        ? {
+            ...prev,
+            phase: 'stopped_checking',
+            stopTimeSec: null,
+            stopFrame: null,
+          }
+        : prev
+    );
+    soundEngine.playWhistle();
+    soundEngine.playRadioSquelch(false);
+  }, []);
+
+  const handleLiveWatchClipEndedRef = useRef(handleLiveWatchClipEnded);
+  handleLiveWatchClipEndedRef.current = handleLiveWatchClipEnded;
+
   // Master 60fps playback clock + synced match audio events
   useEffect(() => {
     let rafId = 0;
     let prevTs = performance.now();
+    let lastUiFrameSyncTs = 0;
     let realTimePlayAccum = 0;
     let slowMoPlayAccum = 0;
 
@@ -389,6 +626,20 @@ export const App: React.FC = () => {
       if (pb.isPlaying && !verdict && !stadiumVerdict && !anyModalOpen) {
         let nextTime = pb.timeSec + dt * pb.speed;
         const wrapped = nextTime >= incident.durationSec;
+
+        if (liveWatchWatching && wrapped) {
+          const fps = incident.fps || 50;
+          const totalFrames = Math.round(incident.durationSec * fps);
+          const finalFrame = Math.max(0, totalFrames - 1);
+          pb.timeSec = incident.durationSec;
+          pb.isPlaying = false;
+          pb.frame = finalFrame;
+          setCurrentFrame(finalFrame);
+          handleLiveWatchClipEndedRef.current();
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
+
         if (wrapped) {
           nextTime = 0;
         }
@@ -403,7 +654,11 @@ export const App: React.FC = () => {
         if (nextFrame !== pb.frame) {
           const prevFrame = pb.frame;
           pb.frame = nextFrame;
-          setCurrentFrame(nextFrame);
+          // Sync discrete UI scrubber/SMPTE at ~20Hz during continuous play while 3D & audio stay 60fps/50Hz
+          if (wrapped || nextFrame === 0 || now - lastUiFrameSyncTs >= 48) {
+            lastUiFrameSyncTs = now;
+            setCurrentFrame(nextFrame);
+          }
 
           // Trigger frame-synced match audio cues cleanly on forward frame crossings
           if (!wrapped && nextFrame > prevFrame && nextFrame - prevFrame <= 12) {
@@ -417,21 +672,23 @@ export const App: React.FC = () => {
         }
 
         // Accumulate deliberate speed-mode inspection telemetry
-        if (pb.speed >= 0.99) {
-          realTimePlayAccum += dt;
-          if (realTimePlayAccum >= 0.45) {
-            realTimePlayAccum = -999; // fire once
-            setTelemetry((prev) =>
-              prev.usedRealTime ? prev : { ...prev, usedRealTime: true }
-            );
-          }
-        } else {
-          slowMoPlayAccum += dt;
-          if (slowMoPlayAccum >= 0.25) {
-            slowMoPlayAccum = -999;
-            setTelemetry((prev) =>
-              prev.usedSlowMo ? prev : { ...prev, usedSlowMo: true }
-            );
+        if (!liveWatchWatching) {
+          if (pb.speed >= 0.99) {
+            realTimePlayAccum += dt;
+            if (realTimePlayAccum >= 0.45) {
+              realTimePlayAccum = -999; // fire once
+              setTelemetry((prev) =>
+                prev.usedRealTime ? prev : { ...prev, usedRealTime: true }
+              );
+            }
+          } else {
+            slowMoPlayAccum += dt;
+            if (slowMoPlayAccum >= 0.25) {
+              slowMoPlayAccum = -999;
+              setTelemetry((prev) =>
+                prev.usedSlowMo ? prev : { ...prev, usedSlowMo: true }
+              );
+            }
           }
         }
       }
@@ -441,7 +698,7 @@ export const App: React.FC = () => {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [incident, timelineEvents, verdict, stadiumVerdict, anyModalOpen]);
+  }, [incident, timelineEvents, verdict, stadiumVerdict, anyModalOpen, liveWatchWatching]);
 
   // Matchday Check Timer (1Hz)
   useEffect(() => {
@@ -451,6 +708,84 @@ export const App: React.FC = () => {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [verdict, stadiumVerdict, anyModalOpen]);
+
+  // Academy 60-Second Timed Drill Countdown (1Hz)
+  const isAcademyTicking = Boolean(
+    playMode === 'academy' &&
+      academySession?.active &&
+      !academySession.finishedResult &&
+      !verdict &&
+      !stadiumVerdict &&
+      !anyModalOpen
+  );
+
+  useEffect(() => {
+    if (!isAcademyTicking) return;
+    const timer = window.setInterval(() => {
+      setAcademySession((prev) =>
+        prev && prev.active && !prev.finishedResult
+          ? { ...prev, remainingSec: Math.max(0, prev.remainingSec - 1) }
+          : prev
+      );
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isAcademyTicking]);
+
+  // Finalize Academy drill cleanly when timer reaches 0
+  const academyRemainingSec = academySession?.remainingSec ?? null;
+  const academyActive = Boolean(academySession?.active);
+  const academyFinished = Boolean(academySession?.finishedResult);
+
+  useEffect(() => {
+    if (
+      playMode !== 'academy' ||
+      !academySession ||
+      !academyActive ||
+      academyFinished ||
+      academyRemainingSec === null ||
+      academyRemainingSec > 0
+    ) {
+      return;
+    }
+
+    clearAcademyAdvanceTimer();
+    const result = buildAcademyDrillResult(
+      academySession.drill,
+      academySession.roundScores,
+      academySession.roundsPassed,
+      0
+    );
+
+    setAcademySession((prev) =>
+      prev ? { ...prev, active: false, finishedResult: result } : prev
+    );
+    setShowAcademyModal(true);
+    soundEngine.playVerdictReveal(result.medal !== 'NONE');
+
+    setCareer((prev) => {
+      const existing = prev.academyResults?.[result.drillId];
+      const bestScore = existing
+        ? Math.max(existing.bestScore, result.bestScore)
+        : result.bestScore;
+      const keepExisting = existing && existing.bestScore > result.bestScore;
+      return {
+        ...prev,
+        academyResults: {
+          ...(prev.academyResults ?? {}),
+          [result.drillId]: keepExisting
+            ? existing
+            : { ...result, bestScore },
+        },
+      };
+    });
+  }, [
+    playMode,
+    academySession,
+    academyActive,
+    academyFinished,
+    academyRemainingSec,
+    clearAcademyAdvanceTimer,
+  ]);
 
   const markCamerasVisited = useCallback((camIds: CameraId[]) => {
     setTelemetry((prev) => {
@@ -462,11 +797,13 @@ export const App: React.FC = () => {
 
   // Playback handlers
   const handleTogglePlay = useCallback(() => {
+    if (liveWatchWatching) return;
     const next = !playbackRef.current.isPlaying;
     playbackRef.current.isPlaying = next;
     setIsPlaying(next);
+    setCurrentFrame(playbackRef.current.frame);
     soundEngine.playJogTick(next ? 1.15 : 0.85);
-  }, []);
+  }, [liveWatchWatching]);
 
   const seekToFrame = useCallback(
     (targetFrame: number, pausePlayback = true) => {
@@ -486,17 +823,19 @@ export const App: React.FC = () => {
 
   const handleSeekFrame = useCallback(
     (frame: number) => {
+      if (liveWatchWatching) return;
       seekToFrame(frame, true);
       soundEngine.playJogTick(1.0);
       setTelemetry((prev) =>
         prev.usedFrameStep ? prev : { ...prev, usedFrameStep: true }
       );
     },
-    [seekToFrame]
+    [liveWatchWatching, seekToFrame]
   );
 
   const handleStepFrame = useCallback(
     (delta: number) => {
+      if (liveWatchWatching) return;
       const fps = incident.fps || 50;
       const totalFrames = Math.round(incident.durationSec * fps);
       const next = Math.max(
@@ -511,26 +850,38 @@ export const App: React.FC = () => {
           : { ...prev, usedFrameStep: true, usedSlowMo: true }
       );
     },
-    [incident, seekToFrame]
+    [liveWatchWatching, incident, seekToFrame]
   );
 
-  const handleSetSpeed = useCallback((nextSpeed: number) => {
-    playbackRef.current.speed = nextSpeed;
-    setSpeed(nextSpeed);
-    if (!playbackRef.current.isPlaying) {
-      playbackRef.current.isPlaying = true;
-      setIsPlaying(true);
-    }
-    soundEngine.playRadioBeep();
-    setTelemetry((prev) => ({
-      ...prev,
-      usedRealTime: prev.usedRealTime || nextSpeed >= 0.99,
-      usedSlowMo: prev.usedSlowMo || nextSpeed < 0.99,
-    }));
-  }, []);
+  const handleSetSpeed = useCallback(
+    (nextSpeed: number) => {
+      if (liveWatchWatching) return;
+      playbackRef.current.speed = nextSpeed;
+      setSpeed(nextSpeed);
+      if (!playbackRef.current.isPlaying) {
+        playbackRef.current.isPlaying = true;
+        setIsPlaying(true);
+      }
+      soundEngine.playRadioBeep();
+      setTelemetry((prev) => ({
+        ...prev,
+        usedRealTime: prev.usedRealTime || nextSpeed >= 0.99,
+        usedSlowMo: prev.usedSlowMo || nextSpeed < 0.99,
+      }));
+    },
+    [liveWatchWatching]
+  );
 
   const handleJumpToDefault = useCallback(() => {
     seekToFrame(incident.defaultFrame, true);
+    soundEngine.playWhistle();
+  }, [incident.defaultFrame, seekToFrame]);
+
+  const handleJumpToKeyFrame = useCallback(() => {
+    seekToFrame(incident.defaultFrame, true);
+    setTelemetry((prev) =>
+      prev.usedFrameStep ? prev : { ...prev, usedFrameStep: true }
+    );
     soundEngine.playWhistle();
   }, [incident.defaultFrame, seekToFrame]);
 
@@ -543,6 +894,7 @@ export const App: React.FC = () => {
   // Camera, Dual/Quad Slots, & Zoom handlers
   const handleSelectCamera = useCallback(
     (camId: CameraId) => {
+      setFreeOrbit(false);
       setActiveCameraId(camId);
       setViewMode('single');
       setZoomState({ zoom: 1.0, panX: 0, panY: 0 });
@@ -551,6 +903,16 @@ export const App: React.FC = () => {
     },
     [markCamerasVisited]
   );
+
+  const handleJumpToRecommendedAngle = useCallback(() => {
+    const recommendedCam =
+      incident.cameras.find((c) => c.recommended) ??
+      incident.cameras[1] ??
+      incident.cameras[0];
+    if (recommendedCam) {
+      handleSelectCamera(recommendedCam.id);
+    }
+  }, [incident.cameras, handleSelectCamera]);
 
   const handleFocusPaneCamera = useCallback(
     (camId: CameraId) => {
@@ -565,6 +927,7 @@ export const App: React.FC = () => {
     (mode: ViewMode) => {
       setViewMode(mode);
       if (mode !== 'single') {
+        setFreeOrbit(false);
         setActiveTool('inspect');
       }
       if (mode === 'dual') {
@@ -576,6 +939,12 @@ export const App: React.FC = () => {
     },
     [dualCameraIds, quadCameraIds, markCamerasVisited]
   );
+
+  const handleToggleFreeOrbit = useCallback(() => {
+    setViewMode('single');
+    setFreeOrbit((prev) => !prev);
+    soundEngine.playCameraCut();
+  }, []);
 
   const handleSetDualSlot = useCallback(
     (slotIndex: 0 | 1, camId: CameraId) => {
@@ -770,6 +1139,12 @@ export const App: React.FC = () => {
     soundEngine.playRadioBeep();
   }, []);
 
+  const handleToggleGltReplay = useCallback(() => {
+    setCalibration((prev) => ({ ...prev, gltReplayActive: !prev.gltReplayActive }));
+    setTelemetry((prev) => ({ ...prev, usedLineOrOffsideTool: true }));
+    soundEngine.playLineCalibrate(true);
+  }, []);
+
   const handleClearCalibration = useCallback(() => {
     setCalibration(createInitialCalibration(incident));
     setActiveTool('inspect');
@@ -780,6 +1155,7 @@ export const App: React.FC = () => {
   const handleSubmitDecision = useCallback(
     (ruling: RulingOption) => {
       clearVerdictRevealTimer();
+      clearAcademyAdvanceTimer();
       if (playbackRef.current.isPlaying) {
         playbackRef.current.isPlaying = false;
         setIsPlaying(false);
@@ -792,12 +1168,140 @@ export const App: React.FC = () => {
       const evaluated = evaluateVarDecision(incident, ruling, finalTelemetry, calibration);
       const nextStadiumState = buildStadiumVerdictState(incident, ruling, evaluated);
 
+      soundEngine.playRadioSquelch(false);
+      soundEngine.playPaChime();
+      soundEngine.playVerdictReveal(evaluated.isDecisionCorrect);
+
+      // Academy Timed Drill branch: brief stadium reaction & advance to next round or finish
+      if (playMode === 'academy' && academySession?.active) {
+        const nextScores = [...academySession.roundScores, evaluated.totalScore];
+        const nextPassed =
+          academySession.roundsPassed + (evaluated.isDecisionCorrect ? 1 : 0);
+        const nextRoundIndex = academySession.roundIndex + 1;
+        const hasMoreRounds = nextRoundIndex < academySession.totalRounds;
+
+        setStadiumVerdict(nextStadiumState);
+        setAcademySession((prev) =>
+          prev
+            ? {
+                ...prev,
+                roundScores: nextScores,
+                roundsPassed: nextPassed,
+                lastRoundFeedback: {
+                  passed: evaluated.isDecisionCorrect,
+                  headline: evaluated.isDecisionCorrect
+                    ? `ROUND ${prev.roundIndex + 1} PASSED`
+                    : `ROUND ${prev.roundIndex + 1} MISCALLED`,
+                  score: evaluated.totalScore,
+                },
+              }
+            : prev
+        );
+
+        if (hasMoreRounds) {
+          const drillRef = academySession.drill;
+          academyAdvanceTimerRef.current = window.setTimeout(() => {
+            academyAdvanceTimerRef.current = null;
+            const nextIncident = getIncidentForAcademyDrill(
+              drillRef.id,
+              nextRoundIndex,
+              academySessionNonceRef.current
+            );
+            setActiveCustomIncident(nextIncident);
+            setCurrentIncidentId(nextIncident.id);
+            resetForIncident(nextIncident);
+            setAcademySession((prev) =>
+              prev ? { ...prev, roundIndex: nextRoundIndex } : prev
+            );
+            soundEngine.playCameraCut();
+          }, 1250);
+        } else {
+          const finishedResult = buildAcademyDrillResult(
+            academySession.drill,
+            nextScores,
+            nextPassed,
+            academySession.remainingSec
+          );
+          setCareer((prev) => {
+            const existing = prev.academyResults?.[finishedResult.drillId];
+            const bestScore = existing
+              ? Math.max(existing.bestScore, finishedResult.bestScore)
+              : finishedResult.bestScore;
+            const keepExisting =
+              existing && existing.bestScore > finishedResult.bestScore;
+            return {
+              ...prev,
+              academyResults: {
+                ...(prev.academyResults ?? {}),
+                [finishedResult.drillId]: keepExisting
+                  ? existing
+                  : { ...finishedResult, bestScore },
+              },
+            };
+          });
+          academyAdvanceTimerRef.current = window.setTimeout(() => {
+            academyAdvanceTimerRef.current = null;
+            setStadiumVerdict(null);
+            setAcademySession((prev) =>
+              prev
+                ? { ...prev, active: false, finishedResult }
+                : prev
+            );
+            setShowAcademyModal(true);
+          }, 1200);
+        }
+        return;
+      }
+
+      // Live Match Watch branch: score Live Reaction Timing + Verdict
+      if (playMode === 'live_watch' && liveWatchSession) {
+        const stoppedPlay = liveWatchSession.stopTimeSec !== null;
+        const timingEval = evaluateLiveWatchTiming(
+          incident,
+          stoppedPlay,
+          liveWatchSession.stopTimeSec,
+          evaluated
+        );
+
+        setLiveWatchSession((prev) =>
+          prev
+            ? {
+                ...prev,
+                active: false,
+                phase: 'completed',
+                timingResult: timingEval,
+              }
+            : prev
+        );
+        setVerdict(evaluated);
+        setStadiumVerdict(nextStadiumState);
+        setVerdictModalOpen(false);
+
+        verdictRevealTimerRef.current = window.setTimeout(() => {
+          setVerdictModalOpen(true);
+          verdictRevealTimerRef.current = null;
+        }, 2200);
+
+        setCareer((prev) => {
+          const nextStreak = evaluated.isDecisionCorrect ? prev.streak + 1 : 0;
+          return {
+            ...prev,
+            streak: nextStreak,
+            bestStreak: Math.max(prev.bestStreak, nextStreak),
+            liveWatchCompleted: (prev.liveWatchCompleted ?? 0) + 1,
+            liveWatchBestScore: Math.max(
+              prev.liveWatchBestScore ?? 0,
+              timingEval.combinedScore
+            ),
+          };
+        });
+        return;
+      }
+
+      // Standard Review / Blitz branch
       setVerdict(evaluated);
       setStadiumVerdict(nextStadiumState);
       setVerdictModalOpen(false);
-
-      soundEngine.playPaChime();
-      soundEngine.playVerdictReveal(evaluated.isDecisionCorrect);
 
       verdictRevealTimerRef.current = window.setTimeout(() => {
         setVerdictModalOpen(true);
@@ -867,7 +1371,18 @@ export const App: React.FC = () => {
         };
       });
     },
-    [incident, telemetry, elapsedSec, calibration, clearVerdictRevealTimer]
+    [
+      incident,
+      telemetry,
+      elapsedSec,
+      calibration,
+      clearVerdictRevealTimer,
+      clearAcademyAdvanceTimer,
+      playMode,
+      academySession,
+      liveWatchSession,
+      resetForIncident,
+    ]
   );
 
   const handleSkipVerdictPreview = useCallback(() => {
@@ -893,22 +1408,42 @@ export const App: React.FC = () => {
   }, [verdict, incident, clearVerdictRevealTimer]);
 
   const handleNextIncident = useCallback(() => {
+    if (playMode === 'live_watch') {
+      handleNextLiveWatch();
+      return;
+    }
     if (incident.isProcedural) {
       handleStartBlitz(lastBlitzFilter);
       return;
     }
     const idx = INCIDENTS.findIndex((i) => i.id === incident.id);
     const next = INCIDENTS[(idx + 1) % INCIDENTS.length];
-    setActiveProceduralIncident(null);
+    lastCuratedIdRef.current = next.id;
+    setPlayMode('review');
+    setLiveWatchSession(null);
+    setAcademySession(null);
+    setActiveCustomIncident(null);
     setCurrentIncidentId(next.id);
     resetForIncident(next);
     soundEngine.playCameraCut();
-  }, [incident.id, incident.isProcedural, handleStartBlitz, lastBlitzFilter, resetForIncident]);
+  }, [
+    playMode,
+    handleNextLiveWatch,
+    incident.id,
+    incident.isProcedural,
+    handleStartBlitz,
+    lastBlitzFilter,
+    resetForIncident,
+  ]);
 
   const handleReplayIncident = useCallback(() => {
+    if (playMode === 'live_watch') {
+      handleStartLiveWatch(incident.id);
+      return;
+    }
     resetForIncident(incident);
     soundEngine.playWhistle();
-  }, [incident, resetForIncident]);
+  }, [playMode, handleStartLiveWatch, incident, resetForIncident]);
 
   const handleStartNewMatchday = useCallback(() => {
     setCareer((prev) => {
@@ -948,6 +1483,79 @@ export const App: React.FC = () => {
     soundEngine.playCameraCut();
   }, []);
 
+  const handleToggleCommsDismissed = useCallback(() => {
+    setCommsDismissed((prev) => !prev);
+    soundEngine.playRadioBeep();
+  }, []);
+
+  const handleChangeOperatorMode = useCallback((mode: OperatorMode) => {
+    setOperatorMode(mode);
+    saveOperatorMode(mode);
+    setShowRadar(mode === 'pro');
+    soundEngine.playRadioBeep();
+  }, []);
+
+  const guidedSteps = useMemo<GuidedStepStatus>(() => {
+    const step1Scrubbed =
+      telemetry.usedFrameStep ||
+      telemetry.usedSlowMo ||
+      telemetry.usedRealTime ||
+      Math.abs(currentFrame - incident.defaultFrame) <= 2;
+
+    const recommendedCamId = incident.cameras.find((c) => c.recommended)?.id;
+    const step2AngleChecked =
+      telemetry.camerasVisited.length >= 2 ||
+      freeOrbit ||
+      (recommendedCamId ? activeCameraId === recommendedCamId : false);
+
+    let step3VerifiedTool = false;
+    if (incident.toolsEnabled.offsideLines) {
+      step3VerifiedTool =
+        (calibration.defenderLineX !== null && calibration.attackerLineX !== null) ||
+        calibration.saotEnabled;
+    } else if (
+      incident.toolsEnabled.gltReplay ||
+      incident.groundTruth.gltTruth ||
+      incident.category === 'goal_line'
+    ) {
+      step3VerifiedTool =
+        Boolean(calibration.gltReplayActive) ||
+        calibration.lineLaserEnabled ||
+        telemetry.camerasVisited.some(
+          (id) => id === 'cam3_behind_goal' || id === 'cam7_line_rail'
+        );
+    } else if (
+      incident.toolsEnabled.boxLineLaser ||
+      incident.toolsEnabled.goalBylineLaser
+    ) {
+      step3VerifiedTool =
+        calibration.lineLaserEnabled || calibration.pinnedContacts.length > 0;
+    } else {
+      step3VerifiedTool =
+        calibration.pinnedContacts.length > 0 ||
+        (telemetry.usedSlowMo && telemetry.usedRealTime) ||
+        telemetry.camerasVisited.length >= 3;
+    }
+
+    const step4RulingSelected = selectedRulingId !== null || verdict !== null;
+
+    return {
+      step1Scrubbed,
+      step2AngleChecked,
+      step3VerifiedTool,
+      step4RulingSelected,
+    };
+  }, [
+    telemetry,
+    currentFrame,
+    incident,
+    freeOrbit,
+    activeCameraId,
+    calibration,
+    selectedRulingId,
+    verdict,
+  ]);
+
   // Global Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -965,10 +1573,14 @@ export const App: React.FC = () => {
           setShowTour(false);
         } else if (showProtocolGuide) {
           setShowProtocolGuide(false);
+        } else if (showAcademyModal) {
+          setShowAcademyModal(false);
         } else if (showMatchdaySummary) {
           setShowMatchdaySummary(false);
         } else if (showCaseSelector) {
           setShowCaseSelector(false);
+        } else if (freeOrbit) {
+          setFreeOrbit(false);
         } else if (cinemaMode) {
           setCinemaMode(false);
         } else if (activeTool !== 'inspect') {
@@ -980,6 +1592,17 @@ export const App: React.FC = () => {
       if (verdict || stadiumVerdict || anyModalOpen) return;
 
       const lower = e.key.toLowerCase();
+      if (liveWatchWatching) {
+        if (e.code === 'Space') {
+          e.preventDefault();
+          handleStopPlayLiveWatch();
+        } else if (lower === 'o') {
+          e.preventDefault();
+          handleToggleFreeOrbit();
+        }
+        return;
+      }
+
       if (e.code === 'Space') {
         e.preventDefault();
         handleTogglePlay();
@@ -989,6 +1612,9 @@ export const App: React.FC = () => {
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         handleStepFrame(e.shiftKey ? 5 : 1);
+      } else if (lower === 'o') {
+        e.preventDefault();
+        handleToggleFreeOrbit();
       } else if (lower === 'd') {
         e.preventDefault();
         handleToggleViewMode(viewMode === 'dual' ? 'single' : 'dual');
@@ -1029,13 +1655,18 @@ export const App: React.FC = () => {
     anyModalOpen,
     showTour,
     showProtocolGuide,
+    showAcademyModal,
     showMatchdaySummary,
     showCaseSelector,
+    freeOrbit,
     cinemaMode,
     activeTool,
     viewMode,
+    liveWatchWatching,
     incident.toolsEnabled.offsideLines,
     incident.toolsEnabled.contactMarker,
+    handleStopPlayLiveWatch,
+    handleToggleFreeOrbit,
     handleTogglePlay,
     handleStepFrame,
     handleToggleViewMode,
@@ -1058,12 +1689,20 @@ export const App: React.FC = () => {
           elapsedSec={elapsedSec}
           muted={muted}
           cinemaMode={cinemaMode}
+          operatorMode={operatorMode}
+          playMode={playMode}
+          academySession={academySession}
+          liveWatchSession={liveWatchSession}
+          onChangeOperatorMode={handleChangeOperatorMode}
           onToggleMute={handleToggleMute}
           onToggleCinemaMode={handleToggleCinemaMode}
           onOpenCaseSelector={() => setShowCaseSelector(true)}
           onOpenProtocolGuide={() => setShowProtocolGuide(true)}
           onStartBlitz={handleStartBlitz}
+          onStartLiveWatch={handleStartLiveWatch}
+          onOpenAcademy={() => setShowAcademyModal(true)}
           onOpenMatchdaySummary={() => setShowMatchdaySummary(true)}
+          onExitSpecialMode={handleExitSpecialMode}
         />
       )}
 
@@ -1072,16 +1711,18 @@ export const App: React.FC = () => {
         className={`flex-1 min-h-0 grid gap-2 p-2 vor-grid-bg ${
           cinemaMode
             ? 'grid-cols-1 overflow-hidden'
-            : 'grid-cols-1 lg:grid-cols-[1fr_360px] xl:grid-cols-[1fr_395px] overflow-y-auto lg:overflow-hidden'
+            : 'grid-cols-1 auto-rows-max lg:auto-rows-[1fr] lg:grid-cols-[1fr_360px] xl:grid-cols-[1fr_395px] overflow-y-auto lg:overflow-hidden'
         }`}
       >
         {/* Left Column: 3D Broadcast Monitor + Camera Deck + EVS Playback */}
-        <div
-          className={`flex flex-col gap-2 ${
-            cinemaMode ? 'min-h-0' : 'min-h-[540px] lg:min-h-0'
-          }`}
-        >
-          <div className="relative flex-1 min-h-[280px] rounded-sm border border-[#1f2b3e] overflow-hidden bg-[#050811] shadow-[0_0_40px_rgba(0,0,0,0.75)]">
+        <div className="flex flex-col gap-2 lg:min-h-0">
+          <div
+            className={`relative rounded-sm border border-[#1f2b3e] overflow-hidden bg-[#050811] shadow-[0_0_40px_rgba(0,0,0,0.75)] ${
+              cinemaMode
+                ? 'flex-1 min-h-0'
+                : 'h-[310px] sm:h-[360px] lg:h-auto lg:flex-1 lg:min-h-[280px]'
+            }`}
+          >
             <VarViewportCanvas
               incident={incident}
               playbackRef={playbackRef}
@@ -1103,6 +1744,10 @@ export const App: React.FC = () => {
               broadcastOverlay={broadcastOverlay}
               stadiumVerdict={stadiumVerdict}
               timelineEvents={timelineEvents}
+              freeOrbit={freeOrbit}
+              onToggleFreeOrbit={handleToggleFreeOrbit}
+              gltReplayActive={Boolean(calibration.gltReplayActive)}
+              smoothCameraCut={true}
             />
 
             <BroadcastHud
@@ -1123,7 +1768,12 @@ export const App: React.FC = () => {
               stadiumVerdict={stadiumVerdict}
               cinemaMode={cinemaMode}
               showRadar={showRadar}
+              operatorMode={operatorMode}
+              freeOrbit={freeOrbit}
               playbackRef={playbackRef}
+              liveWatchSession={liveWatchSession}
+              academySession={academySession}
+              commsDismissed={commsDismissed}
               onSelectCamera={handleSelectCamera}
               onFocusPaneCamera={handleFocusPaneCamera}
               onSelectViewMode={handleToggleViewMode}
@@ -1133,6 +1783,12 @@ export const App: React.FC = () => {
               onToggleFocusPeaking={handleToggleFocusPeaking}
               onToggleRadar={handleToggleRadar}
               onToggleCinemaMode={handleToggleCinemaMode}
+              onToggleFreeOrbit={handleToggleFreeOrbit}
+              onToggleGltReplay={handleToggleGltReplay}
+              onToggleCommsDismissed={handleToggleCommsDismissed}
+              onJumpToRecommendedAngle={handleJumpToRecommendedAngle}
+              onJumpToKeyFrame={handleJumpToKeyFrame}
+              onStopPlayLiveWatch={handleStopPlayLiveWatch}
               onSkipVerdictPreview={
                 verdict ? handleSkipVerdictPreview : undefined
               }
@@ -1150,6 +1806,8 @@ export const App: React.FC = () => {
             showRadar={showRadar}
             broadcastOverlay={broadcastOverlay}
             cinemaMode={cinemaMode}
+            operatorMode={operatorMode}
+            freeOrbit={freeOrbit}
             onSelectCamera={handleSelectCamera}
             onToggleViewMode={handleToggleViewMode}
             onSetDualSlot={handleSetDualSlot}
@@ -1158,6 +1816,8 @@ export const App: React.FC = () => {
             onToggleBroadcastOverlay={handleToggleBroadcastOverlay}
             onToggleFocusPeaking={handleToggleFocusPeaking}
             onToggleCinemaMode={handleToggleCinemaMode}
+            onToggleFreeOrbit={handleToggleFreeOrbit}
+            onJumpToRecommendedAngle={handleJumpToRecommendedAngle}
             onResetZoom={handleResetZoom}
             onStepZoom={handleStepZoom}
           />
@@ -1169,36 +1829,52 @@ export const App: React.FC = () => {
             speed={speed}
             kickFrame={calibration.kickFrame}
             timelineEvents={timelineEvents}
+            operatorMode={operatorMode}
+            liveWatchWatching={liveWatchWatching}
             onTogglePlay={handleTogglePlay}
             onSeekFrame={handleSeekFrame}
             onStepFrame={handleStepFrame}
             onSetSpeed={handleSetSpeed}
             onJumpToDefault={handleJumpToDefault}
+            onJumpToKeyFrame={handleJumpToKeyFrame}
             onJumpToKickFrame={handleJumpToKickFrame}
+            onStopPlayLiveWatch={handleStopPlayLiveWatch}
           />
         </div>
 
         {/* Right Column: Calibration Tools + Official Decision Terminal */}
         {!cinemaMode && (
-          <aside className="flex flex-col min-h-0 gap-2 overflow-y-auto pr-0.5">
+          <aside className="flex flex-col lg:min-h-0 gap-2 lg:overflow-y-auto pr-0.5">
             <CalibrationToolsPanel
               incident={incident}
               currentFrame={currentFrame}
               activeTool={activeTool}
               calibration={calibration}
+              operatorMode={operatorMode}
+              guidedSteps={guidedSteps}
               onSelectTool={handleSelectTool}
               onMarkKickFrame={handleMarkKickFrame}
               onNudgeOffsideLine={handleNudgeOffsideLine}
               onToggleSaot={handleToggleSaot}
               onToggleLineLaser={handleToggleLineLaser}
+              onToggleGltReplay={handleToggleGltReplay}
               onClearCalibration={handleClearCalibration}
+              onJumpToKeyFrame={handleJumpToKeyFrame}
+              onJumpToRecommendedAngle={handleJumpToRecommendedAngle}
             />
 
-            <div className="flex-1 min-h-[280px]">
+            <div className="lg:flex-1 min-h-[280px]">
               <DecisionConsole
                 incident={incident}
                 selectedRulingId={selectedRulingId}
                 telemetry={telemetry}
+                operatorMode={operatorMode}
+                guidedSteps={guidedSteps}
+                disabledReason={
+                  liveWatchWatching
+                    ? 'Hit [SPACE] STOP PLAY to freeze play and review before submitting your VAR call.'
+                    : null
+                }
                 onSelectRuling={setSelectedRulingId}
                 onSubmitDecision={handleSubmitDecision}
               />
@@ -1214,8 +1890,12 @@ export const App: React.FC = () => {
           verdict={verdict}
           calibration={calibration}
           career={career}
+          liveWatchTiming={liveWatchSession?.timingResult ?? null}
           onNextIncident={handleNextIncident}
           onNextBlitz={incident.isProcedural ? handleNextBlitz : undefined}
+          onNextLiveWatch={
+            playMode === 'live_watch' ? handleNextLiveWatch : undefined
+          }
           onReplayIncident={handleReplayIncident}
           onReplayStadiumReaction={handleReplayStadiumReaction}
           onOpenCaseSelector={() => {
@@ -1235,15 +1915,33 @@ export const App: React.FC = () => {
       {showCaseSelector && (
         <CaseSelectorModal
           incidents={INCIDENTS}
+          liveWatchSequences={LIVE_WATCH_SEQUENCES}
           currentIncidentId={incident.id}
           career={career}
           onSelectIncident={handleSelectIncident}
           onStartBlitz={handleStartBlitz}
+          onStartLiveWatch={handleStartLiveWatch}
+          onOpenAcademy={() => {
+            setShowCaseSelector(false);
+            setShowAcademyModal(true);
+          }}
           onOpenMatchdaySummary={() => {
             setShowCaseSelector(false);
             setShowMatchdaySummary(true);
           }}
           onClose={() => setShowCaseSelector(false)}
+        />
+      )}
+
+      {/* VAR Academy Timed Drills Modal */}
+      {showAcademyModal && (
+        <AcademyModal
+          drills={ACADEMY_DRILLS}
+          career={career}
+          activeSession={academySession}
+          onStartDrill={handleStartAcademyDrill}
+          onExitDrill={handleExitSpecialMode}
+          onClose={() => setShowAcademyModal(false)}
         />
       )}
 
@@ -1344,14 +2042,15 @@ export const App: React.FC = () => {
                   <span>3. VOR Console Shortcuts</span>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
-                  <div><span className="text-cyan-300">[Space]</span> Play / Pause</div>
+                  <div><span className="text-cyan-300">[Space]</span> Play / Pause (or Stop Live Play)</div>
                   <div><span className="text-cyan-300">[← / →]</span> Step ±1 Frame (Shift ±5)</div>
+                  <div><span className="text-cyan-300">[O]</span> Toggle Free-Orbit 3D Inspection</div>
                   <div><span className="text-cyan-300">[D]</span> Dual 2-Up Sync Compare</div>
                   <div><span className="text-cyan-300">[Q]</span> Quad 4-Up Matrix View</div>
                   <div><span className="text-cyan-300">[M]</span> Toggle 2D Tactical Radar</div>
                   <div><span className="text-cyan-300">[F]</span> Cinema Focus Monitor Mode</div>
                   <div><span className="text-cyan-300">[K]</span> Mark Pass Kick Frame</div>
-                  <div><span className="text-cyan-300">[1 / 2 / 3 / 4]</span> Inspect / Blue / Red / Pin</div>
+                  <div><span className="text-cyan-300">[1 / 2 / 3 / 4]</span> Inspect / Def / Att / Pin</div>
                   <div><span className="text-cyan-300">[Wheel / +/-]</span> Optical Telephoto Zoom</div>
                   <div><span className="text-cyan-300">[0 / Esc]</span> Reset Zoom / Clear Tool</div>
                 </div>

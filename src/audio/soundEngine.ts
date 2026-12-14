@@ -1,7 +1,7 @@
 // Procedural Web Audio API sound engine for the VAR Control Room (VOR)
 // Zero external asset dependencies; synthesizes stadium atmosphere, match impacts,
 // whistle, EVS jog-shuttle ticks, broadcast camera tally beeps, radio comms PTT squelch,
-// stadium PA chime, tension ambience modulation, and crowd roar / gasp reactions.
+// stadium PA chime, tension ambience modulation, net ripple, crowd chant swells, and goal cheer.
 
 import type { TimelineEvent } from '../types/var';
 
@@ -110,8 +110,8 @@ export class VarSoundEngine {
       return null;
     }
 
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+    if (this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+      Promise.resolve(this.ctx.resume()).catch(() => {});
     }
 
     if (!this.ambienceStarted && this.ctx && this.masterGain) {
@@ -119,6 +119,40 @@ export class VarSoundEngine {
     }
 
     return this.ctx;
+  }
+
+  private hasUserActivationForNewContext(): boolean {
+    if (this.ctx) return true;
+    const nav = typeof navigator !== 'undefined'
+      ? (navigator as Navigator & {
+          userActivation?: { hasBeenActive: boolean; isActive?: boolean };
+        })
+      : undefined;
+    if (nav?.userActivation && !nav.userActivation.hasBeenActive && !this.unlocked) {
+      return false;
+    }
+    return true;
+  }
+
+  private getPlayableContext(): AudioContext | null {
+    if (this.muted) return null;
+    if (!this.hasUserActivationForNewContext()) return null;
+
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return null;
+    if (ctx.state === 'closed') return null;
+
+    if (ctx.state === 'suspended') {
+      const nav = typeof navigator !== 'undefined'
+        ? (navigator as Navigator & { userActivation?: { isActive?: boolean } })
+        : undefined;
+      // Never pile up scheduled nodes when suspended outside an active user gesture
+      if (nav?.userActivation && !nav.userActivation.isActive) {
+        return null;
+      }
+    }
+
+    return ctx;
   }
 
   private ensureNoiseBuffers(ctx: AudioContext): NoiseBuffers {
@@ -222,8 +256,8 @@ export class VarSoundEngine {
     this.muted = mute;
     if (this.masterGain && this.ctx && this.ctx.state !== 'closed') {
       const now = this.ctx.currentTime;
-      if (!mute && this.ctx.state === 'suspended') {
-        this.ctx.resume().catch(() => {});
+      if (!mute && this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+        Promise.resolve(this.ctx.resume()).catch(() => {});
       }
       this.masterGain.gain.setTargetAtTime(mute ? 0 : MASTER_GAIN_LEVEL, now, 0.05);
       this.applyCrowdTension();
@@ -718,6 +752,436 @@ export class VarSoundEngine {
     });
   }
 
+  public playRadioSquelch(open = true): void {
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.masterGain) return;
+
+    const { white } = this.ensureNoiseBuffers(ctx);
+    const now = ctx.currentTime;
+
+    // VHF PTT key-up / release squelch burst (~75ms total)
+    const noiseSource = ctx.createBufferSource();
+    noiseSource.buffer = white;
+    const offset = Math.random() * Math.max(0.01, white.duration - 0.15);
+
+    const bandpass = ctx.createBiquadFilter();
+    bandpass.type = 'bandpass';
+    bandpass.Q.setValueAtTime(1.5, now);
+
+    const noiseGain = ctx.createGain();
+
+    if (open) {
+      // Crisp PTT key-up mechanical/electronic click
+      const clickOsc = ctx.createOscillator();
+      const clickGain = ctx.createGain();
+      clickOsc.type = 'triangle';
+      clickOsc.frequency.setValueAtTime(2150, now);
+      clickOsc.frequency.exponentialRampToValueAtTime(740, now + 0.012);
+
+      clickGain.gain.setValueAtTime(0.001, now);
+      clickGain.gain.linearRampToValueAtTime(0.11, now + 0.002);
+      clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.014);
+
+      clickOsc.connect(clickGain);
+      clickGain.connect(this.masterGain);
+      this.attachCleanup(clickOsc, [clickOsc, clickGain]);
+      clickOsc.start(now);
+      clickOsc.stop(now + 0.018);
+
+      // Short bandpass-filtered white-noise burst + ~75ms squelch drop tail
+      bandpass.frequency.setValueAtTime(1750, now + 0.004);
+      bandpass.frequency.setValueAtTime(1750, now + 0.032);
+      bandpass.frequency.exponentialRampToValueAtTime(720, now + 0.076);
+
+      noiseGain.gain.setValueAtTime(0.001, now + 0.004);
+      noiseGain.gain.linearRampToValueAtTime(0.13, now + 0.012);
+      noiseGain.gain.setValueAtTime(0.095, now + 0.036);
+      noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.076);
+
+      noiseSource.connect(bandpass);
+      bandpass.connect(noiseGain);
+      noiseGain.connect(this.masterGain);
+      this.attachCleanup(noiseSource, [noiseSource, bandpass, noiseGain]);
+      noiseSource.start(now + 0.004, offset);
+      noiseSource.stop(now + 0.08);
+    } else {
+      // PTT release squelch tail (~75ms) + soft de-key click
+      bandpass.frequency.setValueAtTime(1880, now);
+      bandpass.frequency.setValueAtTime(1880, now + 0.024);
+      bandpass.frequency.exponentialRampToValueAtTime(620, now + 0.075);
+
+      noiseGain.gain.setValueAtTime(0.001, now);
+      noiseGain.gain.linearRampToValueAtTime(0.14, now + 0.008);
+      noiseGain.gain.setValueAtTime(0.10, now + 0.028);
+      noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+
+      noiseSource.connect(bandpass);
+      bandpass.connect(noiseGain);
+      noiseGain.connect(this.masterGain);
+      this.attachCleanup(noiseSource, [noiseSource, bandpass, noiseGain]);
+      noiseSource.start(now, offset);
+      noiseSource.stop(now + 0.079);
+
+      const releaseOsc = ctx.createOscillator();
+      const releaseGain = ctx.createGain();
+      releaseOsc.type = 'triangle';
+      releaseOsc.frequency.setValueAtTime(1120, now + 0.056);
+      releaseOsc.frequency.exponentialRampToValueAtTime(360, now + 0.072);
+
+      releaseGain.gain.setValueAtTime(0.001, now + 0.056);
+      releaseGain.gain.linearRampToValueAtTime(0.08, now + 0.059);
+      releaseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+
+      releaseOsc.connect(releaseGain);
+      releaseGain.connect(this.masterGain);
+      this.attachCleanup(releaseOsc, [releaseOsc, releaseGain]);
+      releaseOsc.start(now + 0.056);
+      releaseOsc.stop(now + 0.078);
+    }
+  }
+
+  public playNetRipple(intensity = 1.0): void {
+    const level = this.normalizeIntensity(intensity);
+    if (level <= 0.01) return;
+
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.masterGain) return;
+
+    const { white } = this.ensureNoiseBuffers(ctx);
+    const now = ctx.currentTime;
+
+    // Layer 1A: Damped low-mid nylon snap (195Hz -> 78Hz)
+    const snapOsc = ctx.createOscillator();
+    const snapFilter = ctx.createBiquadFilter();
+    const snapGain = ctx.createGain();
+
+    snapOsc.type = 'triangle';
+    snapOsc.frequency.setValueAtTime(195, now);
+    snapOsc.frequency.exponentialRampToValueAtTime(78, now + 0.085);
+
+    snapFilter.type = 'lowpass';
+    snapFilter.frequency.setValueAtTime(520, now);
+    snapFilter.Q.setValueAtTime(1.2, now);
+
+    snapGain.gain.setValueAtTime(0.001, now);
+    snapGain.gain.linearRampToValueAtTime(0.24 * level, now + 0.005);
+    snapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.115);
+
+    snapOsc.connect(snapFilter);
+    snapFilter.connect(snapGain);
+    snapGain.connect(this.masterGain);
+    this.attachCleanup(snapOsc, [snapOsc, snapFilter, snapGain]);
+    snapOsc.start(now);
+    snapOsc.stop(now + 0.125);
+
+    // Layer 1B: Taut nylon cord overtone snap (340Hz -> 150Hz)
+    const cordOsc = ctx.createOscillator();
+    const cordGain = ctx.createGain();
+    cordOsc.type = 'triangle';
+    cordOsc.frequency.setValueAtTime(340, now);
+    cordOsc.frequency.exponentialRampToValueAtTime(150, now + 0.055);
+
+    cordGain.gain.setValueAtTime(0.001, now);
+    cordGain.gain.linearRampToValueAtTime(0.11 * level, now + 0.004);
+    cordGain.gain.exponentialRampToValueAtTime(0.001, now + 0.068);
+
+    cordOsc.connect(cordGain);
+    cordGain.connect(this.masterGain);
+    this.attachCleanup(cordOsc, [cordOsc, cordGain]);
+    cordOsc.start(now);
+    cordOsc.stop(now + 0.075);
+
+    // Layer 2A: Crisp initial mesh snap noise transient (2400Hz -> 1250Hz)
+    const impactNoise = ctx.createBufferSource();
+    impactNoise.buffer = white;
+    const impactOffset = Math.random() * Math.max(0.01, white.duration - 0.35);
+
+    const impactFilter = ctx.createBiquadFilter();
+    impactFilter.type = 'bandpass';
+    impactFilter.Q.setValueAtTime(1.2, now);
+    impactFilter.frequency.setValueAtTime(2400, now);
+    impactFilter.frequency.exponentialRampToValueAtTime(1250, now + 0.09);
+
+    const impactGain = ctx.createGain();
+    impactGain.gain.setValueAtTime(0.001, now);
+    impactGain.gain.linearRampToValueAtTime(0.24 * level, now + 0.003);
+    impactGain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+
+    impactNoise.connect(impactFilter);
+    impactFilter.connect(impactGain);
+    impactGain.connect(this.masterGain);
+    this.attachCleanup(impactNoise, [impactNoise, impactFilter, impactGain]);
+    impactNoise.start(now, impactOffset);
+    impactNoise.stop(now + 0.105);
+
+    // Layer 2B: Trailing mesh rustle & secondary nylon rebound ripple
+    const rustleNoise = ctx.createBufferSource();
+    rustleNoise.buffer = white;
+    const rustleOffset = Math.random() * Math.max(0.01, white.duration - 0.35);
+
+    const rustleHighpass = ctx.createBiquadFilter();
+    rustleHighpass.type = 'highpass';
+    rustleHighpass.frequency.setValueAtTime(1100, now);
+
+    const rustleBandpass = ctx.createBiquadFilter();
+    rustleBandpass.type = 'bandpass';
+    rustleBandpass.Q.setValueAtTime(0.9, now);
+    rustleBandpass.frequency.setValueAtTime(1650, now);
+    rustleBandpass.frequency.exponentialRampToValueAtTime(750, now + 0.24);
+
+    const rustleGain = ctx.createGain();
+    rustleGain.gain.setValueAtTime(0.001, now);
+    rustleGain.gain.linearRampToValueAtTime(0.14 * level, now + 0.018);
+    rustleGain.gain.linearRampToValueAtTime(0.05 * level, now + 0.055);
+    rustleGain.gain.linearRampToValueAtTime(0.09 * level, now + 0.092);
+    rustleGain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+
+    rustleNoise.connect(rustleHighpass);
+    rustleHighpass.connect(rustleBandpass);
+    rustleBandpass.connect(rustleGain);
+    rustleGain.connect(this.masterGain);
+    this.attachCleanup(rustleNoise, [
+      rustleNoise,
+      rustleHighpass,
+      rustleBandpass,
+      rustleGain,
+    ]);
+    rustleNoise.start(now, rustleOffset);
+    rustleNoise.stop(now + 0.265);
+  }
+
+  public playCrowdChantSwell(durationSec = 1.6): void {
+    if (Number.isFinite(durationSec) && durationSec <= 0.05) return;
+    const safeDuration = Number.isFinite(durationSec)
+      ? Math.max(0.4, Math.min(8.0, durationSec))
+      : 1.6;
+
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.masterGain) return;
+
+    const { pink } = this.ensureNoiseBuffers(ctx);
+    const now = ctx.currentTime;
+    const offset = Math.random() * Math.max(0.01, pink.duration - 0.1);
+
+    const noiseSource = ctx.createBufferSource();
+    noiseSource.buffer = pink;
+    noiseSource.loop = true;
+
+    // Dual tuned vocal-formant bandpass filters on pink noise for terrace chant timbre
+    const formant1 = ctx.createBiquadFilter();
+    formant1.type = 'bandpass';
+    formant1.Q.setValueAtTime(2.6, now);
+    formant1.frequency.setValueAtTime(420, now);
+    formant1.frequency.linearRampToValueAtTime(560, now + safeDuration * 0.45);
+    formant1.frequency.linearRampToValueAtTime(440, now + safeDuration);
+
+    const formant1Gain = ctx.createGain();
+    formant1Gain.gain.setValueAtTime(0.65, now);
+
+    const formant2 = ctx.createBiquadFilter();
+    formant2.type = 'bandpass';
+    formant2.Q.setValueAtTime(3.0, now);
+    formant2.frequency.setValueAtTime(1080, now);
+    formant2.frequency.linearRampToValueAtTime(1360, now + safeDuration * 0.45);
+    formant2.frequency.linearRampToValueAtTime(980, now + safeDuration);
+
+    const formant2Gain = ctx.createGain();
+    formant2Gain.gain.setValueAtTime(0.45, now);
+
+    // Rhythmic stadium chant cadence modulation (keeps gain strictly positive)
+    const rhythmGain = ctx.createGain();
+    rhythmGain.gain.setValueAtTime(0.78, now);
+
+    const lfo = ctx.createOscillator();
+    const lfoDepth = ctx.createGain();
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(2.1, now);
+    lfoDepth.gain.setValueAtTime(0.22, now);
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(rhythmGain.gain);
+
+    const envelopeGain = ctx.createGain();
+    const attackEnd = now + Math.min(0.22, safeDuration * 0.22);
+    const sustainEnd = now + Math.max(safeDuration * 0.65, safeDuration - 0.35);
+    envelopeGain.gain.setValueAtTime(0.001, now);
+    envelopeGain.gain.linearRampToValueAtTime(0.26, attackEnd);
+    envelopeGain.gain.linearRampToValueAtTime(0.23, sustainEnd);
+    envelopeGain.gain.exponentialRampToValueAtTime(0.001, now + safeDuration);
+
+    noiseSource.connect(formant1);
+    formant1.connect(formant1Gain);
+    formant1Gain.connect(rhythmGain);
+
+    noiseSource.connect(formant2);
+    formant2.connect(formant2Gain);
+    formant2Gain.connect(rhythmGain);
+
+    rhythmGain.connect(envelopeGain);
+    envelopeGain.connect(this.masterGain);
+
+    const stopTime = now + safeDuration + 0.04;
+    this.attachCleanup(lfo, [lfo, lfoDepth]);
+    this.attachCleanup(noiseSource, [
+      noiseSource,
+      formant1,
+      formant1Gain,
+      formant2,
+      formant2Gain,
+      rhythmGain,
+      envelopeGain,
+    ]);
+
+    lfo.start(now);
+    noiseSource.start(now, offset);
+    lfo.stop(stopTime);
+    noiseSource.stop(stopTime);
+
+    // Subtle ambient crowd lift without clobbering active verdict or goal roars
+    if (this.crowdGain && this.crowdFilter && now >= this.crowdSwellUntil - 0.1) {
+      this.crowdSwellUntil = now + safeDuration + 0.35;
+      this.crowdFilter.frequency.cancelScheduledValues(now);
+      this.crowdGain.gain.cancelScheduledValues(now);
+
+      const liftFreq = Math.max(this.getTargetCrowdFreq(), 560);
+      const liftGain = Math.max(this.getTargetCrowdGain(), 0.25);
+
+      this.crowdFilter.frequency.setTargetAtTime(liftFreq, now, 0.22);
+      this.crowdGain.gain.setTargetAtTime(liftGain, now, 0.2);
+      this.crowdGain.gain.setTargetAtTime(
+        this.getTargetCrowdGain(),
+        now + safeDuration * 0.72,
+        0.45
+      );
+      this.crowdFilter.frequency.setTargetAtTime(
+        this.getTargetCrowdFreq(),
+        now + safeDuration * 0.72,
+        0.45
+      );
+    }
+  }
+
+  public playGoalCheer(): void {
+    const ctx = this.getPlayableContext();
+    if (!ctx || !this.masterGain) return;
+
+    const { pink } = this.ensureNoiseBuffers(ctx);
+    const now = ctx.currentTime;
+    const paBus = this.ensurePaTailBus(ctx, this.masterGain);
+
+    // Sustained stadium crowd excitement swell
+    this.crowdSwellUntil = now + 3.6;
+    if (this.crowdGain && this.crowdFilter) {
+      this.crowdFilter.frequency.cancelScheduledValues(now);
+      this.crowdGain.gain.cancelScheduledValues(now);
+
+      this.crowdFilter.frequency.setTargetAtTime(920, now, 0.16);
+      this.crowdGain.gain.setTargetAtTime(0.62, now, 0.1);
+      this.crowdGain.gain.setTargetAtTime(this.getTargetCrowdGain(), now + 3.0, 0.85);
+      this.crowdFilter.frequency.setTargetAtTime(this.getTargetCrowdFreq(), now + 3.1, 0.85);
+    }
+
+    // Layer 1: Triumphant stadium goal roar (low chest roar + high crowd excitement shimmer)
+    const roarSource = ctx.createBufferSource();
+    roarSource.buffer = pink;
+    roarSource.loop = true;
+    const roarOffset = Math.random() * Math.max(0.01, pink.duration - 0.1);
+
+    const lowRoarFilter = ctx.createBiquadFilter();
+    lowRoarFilter.type = 'bandpass';
+    lowRoarFilter.Q.setValueAtTime(0.85, now);
+    lowRoarFilter.frequency.setValueAtTime(460, now);
+    lowRoarFilter.frequency.linearRampToValueAtTime(780, now + 0.32);
+    lowRoarFilter.frequency.linearRampToValueAtTime(560, now + 2.4);
+
+    const lowRoarGain = ctx.createGain();
+    lowRoarGain.gain.setValueAtTime(0.001, now);
+    lowRoarGain.gain.linearRampToValueAtTime(0.30, now + 0.07);
+    lowRoarGain.gain.linearRampToValueAtTime(0.25, now + 0.75);
+    lowRoarGain.gain.exponentialRampToValueAtTime(0.001, now + 2.45);
+
+    const highCheerFilter = ctx.createBiquadFilter();
+    highCheerFilter.type = 'bandpass';
+    highCheerFilter.Q.setValueAtTime(1.0, now);
+    highCheerFilter.frequency.setValueAtTime(1350, now);
+    highCheerFilter.frequency.linearRampToValueAtTime(1950, now + 0.35);
+    highCheerFilter.frequency.linearRampToValueAtTime(1250, now + 2.55);
+
+    const highCheerGain = ctx.createGain();
+    highCheerGain.gain.setValueAtTime(0.001, now);
+    highCheerGain.gain.linearRampToValueAtTime(0.22, now + 0.09);
+    highCheerGain.gain.linearRampToValueAtTime(0.18, now + 0.85);
+    highCheerGain.gain.exponentialRampToValueAtTime(0.001, now + 2.6);
+
+    roarSource.connect(lowRoarFilter);
+    lowRoarFilter.connect(lowRoarGain);
+    lowRoarGain.connect(this.masterGain);
+
+    roarSource.connect(highCheerFilter);
+    highCheerFilter.connect(highCheerGain);
+    highCheerGain.connect(this.masterGain);
+
+    this.attachCleanup(roarSource, [
+      roarSource,
+      lowRoarFilter,
+      lowRoarGain,
+      highCheerFilter,
+      highCheerGain,
+    ]);
+    roarSource.start(now, roarOffset);
+    roarSource.stop(now + 2.65);
+
+    // Layer 2: Warm brass / stadium horn fifth chord (G3 + D4 + G4)
+    const hornNotes: Array<{ freq: number; peak: number; delay: number }> = [
+      { freq: 196.0, peak: 0.068, delay: 0.0 },    // G3
+      { freq: 293.66, peak: 0.056, delay: 0.015 }, // D4
+      { freq: 392.0, peak: 0.052, delay: 0.028 },  // G4
+    ];
+
+    const hornFilter = ctx.createBiquadFilter();
+    hornFilter.type = 'lowpass';
+    hornFilter.Q.setValueAtTime(1.4, now);
+    hornFilter.frequency.setValueAtTime(640, now);
+    hornFilter.frequency.linearRampToValueAtTime(1750, now + 0.14);
+    hornFilter.frequency.linearRampToValueAtTime(1050, now + 1.35);
+    hornFilter.connect(paBus.input);
+
+    hornNotes.forEach((note, idx) => {
+      const start = now + note.delay;
+      const stop = now + 1.42 + idx * 0.01;
+
+      const sawOsc = ctx.createOscillator();
+      sawOsc.type = 'sawtooth';
+      sawOsc.frequency.setValueAtTime(note.freq * 0.985, start);
+      sawOsc.frequency.linearRampToValueAtTime(note.freq, start + 0.055);
+
+      const bodyOsc = ctx.createOscillator();
+      bodyOsc.type = 'triangle';
+      bodyOsc.frequency.setValueAtTime(note.freq, start);
+
+      const voiceGain = ctx.createGain();
+      voiceGain.gain.setValueAtTime(0.001, start);
+      voiceGain.gain.linearRampToValueAtTime(note.peak, start + 0.07);
+      voiceGain.gain.linearRampToValueAtTime(note.peak * 0.82, start + 0.65);
+      voiceGain.gain.exponentialRampToValueAtTime(0.0008, stop - 0.04);
+
+      sawOsc.connect(voiceGain);
+      bodyOsc.connect(voiceGain);
+      voiceGain.connect(hornFilter);
+
+      const nodesToClean: AudioNode[] = [sawOsc, voiceGain];
+      if (idx === hornNotes.length - 1) {
+        nodesToClean.push(hornFilter);
+      }
+      this.attachCleanup(sawOsc, nodesToClean);
+      this.attachCleanup(bodyOsc, [bodyOsc]);
+
+      sawOsc.start(start);
+      bodyOsc.start(start);
+      sawOsc.stop(stop);
+      bodyOsc.stop(stop - 0.01);
+    });
+  }
+
   public setCheckTension(active: boolean, elapsedSec = 0): void {
     this.tensionActive = active;
     this.tensionElapsedSec = Number.isFinite(elapsedSec)
@@ -731,13 +1195,8 @@ export class VarSoundEngine {
     if (typeof window === 'undefined') return;
 
     // Avoid triggering browser autoplay blocks during initial un-unlocked playback
-    if (!this.ctx) {
-      const nav = typeof navigator !== 'undefined'
-        ? (navigator as Navigator & { userActivation?: { hasBeenActive: boolean } })
-        : undefined;
-      if (nav?.userActivation && !nav.userActivation.hasBeenActive && !this.unlocked) {
-        return;
-      }
+    if (!this.hasUserActivationForNewContext()) {
+      return;
     }
 
     const nowMs = this.getNowMs();
@@ -774,6 +1233,15 @@ export class VarSoundEngine {
         break;
       case 'gasp':
         this.playCrowdGasp();
+        break;
+      case 'net':
+        this.playNetRipple(intensity);
+        break;
+      case 'cheer':
+        this.playGoalCheer();
+        break;
+      case 'squelch':
+        this.playRadioSquelch(true);
         break;
       default: {
         const _exhaustive: never = sound;

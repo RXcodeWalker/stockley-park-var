@@ -5,6 +5,7 @@ import {
   BadgeCheck,
   Calendar,
   CheckCircle2,
+  Eye,
   FolderOpen,
   Heart,
   HeartHandshake,
@@ -12,15 +13,21 @@ import {
   Radio,
   Repeat2,
   RotateCcw,
+  ScanLine,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Timer,
   Tv,
   XCircle,
   Zap,
 } from 'lucide-react';
 import { VerdictReportModalProps } from '../types/ui';
-import { EvaluatedVerdict, SocialPostTemplate } from '../types/var';
+import {
+  EvaluatedVerdict,
+  LiveWatchEvaluation,
+  SocialPostTemplate,
+} from '../types/var';
 
 function getGradeStyles(grade: EvaluatedVerdict['kmiGrade']): {
   bg: string;
@@ -53,6 +60,23 @@ function getGradeStyles(grade: EvaluatedVerdict['kmiGrade']): {
         text: 'text-rose-300',
         border: 'border-rose-500/60',
       };
+  }
+}
+
+function getTimingGradeClasses(
+  grade: LiveWatchEvaluation['timingGrade']
+): string {
+  switch (grade) {
+    case 'INSTANT':
+    case 'CLEAN_HOLD':
+      return 'bg-emerald-500/20 text-emerald-300 border-emerald-400/60';
+    case 'GOOD':
+      return 'bg-cyan-500/20 text-cyan-300 border-cyan-400/60';
+    case 'EARLY':
+    case 'LATE':
+      return 'bg-amber-500/20 text-amber-300 border-amber-400/60';
+    case 'MISSED':
+      return 'bg-rose-500/20 text-rose-300 border-rose-500/60';
   }
 }
 
@@ -95,8 +119,10 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
   verdict,
   calibration,
   career,
+  liveWatchTiming,
   onNextIncident,
   onNextBlitz,
+  onNextLiveWatch,
   onReplayIncident,
   onReplayStadiumReaction,
   onOpenCaseSelector,
@@ -128,6 +154,11 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
   const mdNumber = career.matchday?.matchdayNumber ?? 1;
   const mdCount = mdEntries.length;
   const mdReady = mdCount >= mdTarget;
+
+  const gltTruth = groundTruth.gltTruth;
+  const showSpatialTruth =
+    !groundTruth.offsideTruth && Boolean(groundTruth.spatialTruth);
+  const hasGltAndSpatial = Boolean(gltTruth) && showSpatialTruth;
 
   return (
     <div
@@ -165,9 +196,11 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
                 <span className="font-mono text-[10px] font-bold tracking-widest text-slate-400 uppercase flex items-center gap-1">
                   <Radio className="w-3 h-3 text-[#00e5ff]" />
                   OFFICIAL STADIUM VAR ANNOUNCEMENT //{' '}
-                  {incident.isProcedural
-                    ? `BLITZ #${incident.blitzSeed ?? incident.index}`
-                    : `#${String(incident.index).padStart(2, '0')}`}
+                  {liveWatchTiming || incident.liveWatch
+                    ? `LIVE WATCH`
+                    : incident.isProcedural
+                      ? `BLITZ #${incident.blitzSeed ?? incident.index}`
+                      : `#${String(incident.index).padStart(2, '0')}`}
                 </span>
                 <span
                   className={`px-1.5 py-[1px] border rounded-[2px] font-mono text-[9px] font-bold ${
@@ -296,8 +329,66 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
 
         {/* Scrollable Content Body */}
         <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-          {/* LEFT COLUMN (7 cols): Technical KMI Review + Calibration Comparison + Process Audit */}
+          {/* LEFT COLUMN (7 cols): Live Watch Timing + Technical KMI Review + Calibration/GLT + Process Audit */}
           <div className="lg:col-span-7 flex flex-col gap-3">
+            {/* Live Match Intervention Timing Card (when Live Watch evaluation is provided) */}
+            {liveWatchTiming && (
+              <div className="bg-gradient-to-r from-rose-950/45 via-[#06080d] to-[#06080d] border border-rose-500/45 rounded-sm p-3 flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1f2b3e] pb-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <Timer className="w-4 h-4 text-rose-400" />
+                    <h3 className="font-display text-base font-bold tracking-wider uppercase text-white">
+                      LIVE MATCH INTERVENTION TIMING
+                    </h3>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 border rounded-[2px] font-mono text-[10px] font-extrabold tracking-wider ${getTimingGradeClasses(
+                      liveWatchTiming.timingGrade
+                    )}`}
+                  >
+                    {liveWatchTiming.timingGrade}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 font-mono">
+                  <div className="bg-[#0d121c] border border-[#1f2b3e] rounded-sm px-2.5 py-1.5">
+                    <div className="text-[9px] text-slate-400 uppercase">
+                      TIMING SCORE
+                    </div>
+                    <div className="text-base font-extrabold text-white tabular-nums mt-0.5">
+                      {liveWatchTiming.timingScore}
+                      <span className="text-[11px] text-slate-400">/100</span>
+                    </div>
+                  </div>
+
+                  <div className="bg-[#0d121c] border border-[#1f2b3e] rounded-sm px-2.5 py-1.5">
+                    <div className="text-[9px] text-slate-400 uppercase">
+                      STOP PLAY AT
+                    </div>
+                    <div className="text-base font-extrabold text-cyan-300 tabular-nums mt-0.5">
+                      {liveWatchTiming.stopTimeSec !== null
+                        ? `${liveWatchTiming.stopTimeSec.toFixed(2)}s`
+                        : 'NO STOP'}
+                    </div>
+                  </div>
+
+                  <div className="bg-[#0d121c] border border-cyan-500/35 rounded-sm px-2.5 py-1.5">
+                    <div className="text-[9px] text-cyan-300 uppercase">
+                      COMBINED SCORE
+                    </div>
+                    <div className="text-base font-extrabold text-emerald-300 tabular-nums mt-0.5">
+                      {liveWatchTiming.combinedScore}
+                      <span className="text-[11px] text-slate-400">/100</span>
+                    </div>
+                  </div>
+                </div>
+
+                <p className="font-sans text-xs text-slate-200 leading-snug">
+                  {liveWatchTiming.timingNote}
+                </p>
+              </div>
+            )}
+
             {/* Transmitted vs Ground Truth Ruling Strip */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div className="bg-[#06080d] border border-[#1f2b3e] rounded-sm p-2.5">
@@ -444,31 +535,114 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
                 </div>
               )}
 
-              {/* Spatial Ground Truth (for Boundary / Box / Contact incidents) */}
-              {!groundTruth.offsideTruth && groundTruth.spatialTruth && (
-                <div className="mt-1 bg-[#0d121c] border border-cyan-500/30 rounded-sm p-2.5 flex flex-col gap-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[10px] font-bold tracking-wider text-cyan-300 uppercase">
-                      SPATIAL GROUND TRUTH // {groundTruth.spatialTruth.label}
-                    </span>
-                    <span className="px-1.5 py-0.5 bg-cyan-500/15 border border-cyan-400/40 rounded-[2px] font-mono text-[10px] font-bold text-white">
-                      {groundTruth.spatialTruth.measuredValue}
-                    </span>
-                  </div>
-                  <p className="font-sans text-[11px] text-slate-300">
-                    {groundTruth.spatialTruth.detail}
-                  </p>
-                  <div className="font-mono text-[10px] text-slate-400 flex flex-wrap gap-3 pt-1 border-t border-white/10">
-                    <span>
-                      3D LASER: {calibration.lineLaserEnabled ? 'ENGAGED' : 'NOT USED'}
-                    </span>
-                    <span>
-                      CONTACT PINS: {calibration.pinnedContacts.length}
-                    </span>
-                    {groundTruth.contactFrame !== undefined && (
-                      <span>KEY CONTACT FRAME: F{groundTruth.contactFrame}</span>
-                    )}
-                  </div>
+              {/* Hawk-Eye GLT Millimeter Truth & Spatial Ground Truth */}
+              {(gltTruth || showSpatialTruth) && (
+                <div
+                  className={`mt-1 pt-2 border-t border-[#1f2b3e] grid gap-2 ${
+                    hasGltAndSpatial
+                      ? 'grid-cols-1 sm:grid-cols-2'
+                      : 'grid-cols-1'
+                  }`}
+                >
+                  {gltTruth && (
+                    <div
+                      className={`bg-[#0d121c] border rounded-sm p-2.5 flex flex-col gap-1.5 ${
+                        gltTruth.isGoal
+                          ? 'border-emerald-400/50'
+                          : 'border-rose-400/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[10px] font-bold tracking-wider text-emerald-300 uppercase flex items-center gap-1">
+                          <ScanLine className="w-3.5 h-3.5" />
+                          HAWK-EYE GLT MILLIMETER TRUTH
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-extrabold ${
+                            gltTruth.isGoal
+                              ? 'bg-emerald-500/20 border border-emerald-400/60 text-emerald-200'
+                              : 'bg-rose-500/20 border border-rose-400/60 text-rose-200'
+                          }`}
+                        >
+                          {gltTruth.headline}
+                        </span>
+                      </div>
+
+                      <div className="space-y-0.5 font-mono text-[11px] tabular-nums">
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">GLT CALL:</span>
+                          <span
+                            className={`font-bold ${
+                              gltTruth.isGoal
+                                ? 'text-emerald-300'
+                                : 'text-rose-300'
+                            }`}
+                          >
+                            {gltTruth.isGoal ? 'GOAL AWARDED' : 'NO GOAL'}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">MARGIN TO LINE:</span>
+                          <span className="text-white font-bold">
+                            {gltTruth.marginMm > 0 ? '+' : ''}
+                            {gltTruth.marginMm.toFixed(1)} mm
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">
+                            LINE X / KEY FRAME:
+                          </span>
+                          <span className="text-cyan-300 font-bold">
+                            {gltTruth.goalLineX.toFixed(2)}m · F{gltTruth.keyFrame}
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-[10px] pt-1 border-t border-white/10">
+                          <span className="text-slate-400">
+                            GLT 3D REPLAY USED:
+                          </span>
+                          <span
+                            className={
+                              calibration.gltReplayActive
+                                ? 'text-emerald-300 font-bold'
+                                : 'text-slate-400 font-bold'
+                            }
+                          >
+                            {calibration.gltReplayActive
+                              ? 'INSPECTED'
+                              : 'NOT OPENED'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {showSpatialTruth && groundTruth.spatialTruth && (
+                    <div className="bg-[#0d121c] border border-cyan-500/30 rounded-sm p-2.5 flex flex-col gap-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[10px] font-bold tracking-wider text-cyan-300 uppercase">
+                          SPATIAL TRUTH // {groundTruth.spatialTruth.label}
+                        </span>
+                        <span className="px-1.5 py-0.5 bg-cyan-500/15 border border-cyan-400/40 rounded-[2px] font-mono text-[10px] font-bold text-white shrink-0">
+                          {groundTruth.spatialTruth.measuredValue}
+                        </span>
+                      </div>
+                      <p className="font-sans text-[11px] text-slate-300 leading-snug">
+                        {groundTruth.spatialTruth.detail}
+                      </p>
+                      <div className="font-mono text-[10px] text-slate-400 flex flex-wrap gap-3 pt-1 border-t border-white/10 mt-auto">
+                        <span>
+                          3D LASER:{' '}
+                          {calibration.lineLaserEnabled ? 'ENGAGED' : 'NOT USED'}
+                        </span>
+                        <span>
+                          CONTACT PINS: {calibration.pinnedContacts.length}
+                        </span>
+                        {groundTruth.contactFrame !== undefined && (
+                          <span>KEY FRAME: F{groundTruth.contactFrame}</span>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -707,6 +881,17 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
               >
                 <Calendar className="w-3.5 h-3.5" />
                 <span>MATCHDAY REVIEW</span>
+              </button>
+            )}
+
+            {onNextLiveWatch && (
+              <button
+                type="button"
+                onClick={onNextLiveWatch}
+                className="h-9 px-4 bg-rose-500/25 hover:bg-rose-500/35 border border-rose-300/70 text-rose-100 rounded-sm font-display text-base font-extrabold tracking-wider uppercase flex items-center gap-1.5 transition-all"
+              >
+                <Eye className="w-4 h-4 text-rose-300" />
+                <span>NEXT LIVE WATCH</span>
               </button>
             )}
 

@@ -3,8 +3,11 @@ import {
   Award,
   Calendar,
   Clock,
+  Eye,
   FolderOpen,
+  GraduationCap,
   HelpCircle,
+  LogOut,
   Maximize2,
   Minimize2,
   Radio,
@@ -13,74 +16,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { HeaderBarProps } from '../types/ui';
-import { VarCategory } from '../types/var';
-
-function formatCategoryBadge(category: VarCategory): {
-  label: string;
-  classes: string;
-} {
-  switch (category) {
-    case 'offside':
-      return {
-        label: 'OFFSIDE',
-        classes: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40',
-      };
-    case 'penalty':
-      return {
-        label: 'PENALTY',
-        classes: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
-      };
-    case 'handball':
-      return {
-        label: 'HANDBALL',
-        classes: 'bg-orange-500/15 text-orange-300 border-orange-500/40',
-      };
-    case 'red_card':
-      return {
-        label: 'RED CARD',
-        classes: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
-      };
-    case 'goal_line':
-      return {
-        label: 'BYLINE / GOAL',
-        classes: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
-      };
-  }
-}
-
-function getCareerRank(
-  completedCount: number,
-  accuracyPct: number | null
-): { label: string; classes: string } {
-  if (completedCount === 0 || accuracyPct === null) {
-    return {
-      label: 'TRAINEE',
-      classes: 'bg-slate-800/80 text-slate-300 border-slate-600/60',
-    };
-  }
-  if (completedCount >= 4 && accuracyPct >= 90) {
-    return {
-      label: 'WORLD CUP CHIEF VAR',
-      classes: 'bg-amber-500/15 text-amber-300 border-amber-400/50',
-    };
-  }
-  if (completedCount >= 2 && accuracyPct >= 75) {
-    return {
-      label: 'ELITE UEFA VAR',
-      classes: 'bg-cyan-500/15 text-cyan-300 border-cyan-400/50',
-    };
-  }
-  if (accuracyPct >= 50) {
-    return {
-      label: 'PREMIER LEAGUE VAR',
-      classes: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/50',
-    };
-  }
-  return {
-    label: 'TRAINEE',
-    classes: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
-  };
-}
+import { formatCategoryBadge, getCareerSummary } from './varUiHelpers';
 
 function formatCheckClock(elapsedSec: number): string {
   const safe = Math.max(0, Math.floor(elapsedSec));
@@ -96,25 +32,32 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   elapsedSec,
   muted,
   cinemaMode,
+  operatorMode,
+  playMode,
+  academySession,
+  liveWatchSession,
+  onChangeOperatorMode,
   onToggleMute,
   onToggleCinemaMode,
   onOpenCaseSelector,
   onOpenProtocolGuide,
   onStartBlitz,
+  onStartLiveWatch,
+  onOpenAcademy,
   onOpenMatchdaySummary,
+  onExitSpecialMode,
 }) => {
-  const results = Object.values(career.resultsById);
-  const completedCount = results.length;
-  const correctCount = results.filter((r) => r.isDecisionCorrect).length;
-  const accuracyPct =
-    completedCount > 0 ? Math.round((correctCount / completedCount) * 100) : null;
-
-  const rank = getCareerRank(completedCount, accuracyPct);
+  const isPro = operatorMode === 'pro';
+  const { accuracyPct, rank } = getCareerSummary(career);
   const categoryBadge = formatCategoryBadge(incident.category);
 
   const mdEntries = career.matchday?.entries ?? [];
   const mdTarget = career.matchday?.targetMatches ?? 5;
   const mdReady = mdEntries.length >= mdTarget;
+
+  const isLiveWatch = playMode === 'live_watch' || Boolean(liveWatchSession?.active);
+  const isAcademy = playMode === 'academy' || Boolean(academySession?.active);
+  const isSpecialMode = isLiveWatch || isAcademy;
 
   const isOver60 = elapsedSec > 60;
   const isOver75 = elapsedSec > 75;
@@ -125,9 +68,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       : 'border-[#1f2b3e] bg-[#141c2b] text-cyan-300';
 
   return (
-    <header className="w-full h-12 px-3 bg-[#0d121c] border-b border-[#1f2b3e] flex items-center justify-between gap-2 shrink-0 select-none">
-      {/* Left: VOR Identity, Match Fixture, Case Title & Category */}
-      <div className="flex items-center gap-2 min-w-0 flex-1">
+    <header className="w-full min-h-12 px-2.5 py-1 bg-[#0d121c] border-b border-[#1f2b3e] flex flex-wrap items-center justify-between gap-x-2 gap-y-1 shrink-0 select-none">
+      {/* Left: VOR Identity, Active Mode, Category & Incident Title */}
+      <div className="flex items-center gap-1.5 min-w-[min(100%,240px)] flex-1 overflow-hidden">
         <div className="flex items-center gap-1.5 px-2 py-1 bg-[#141c2b] border border-[#1f2b3e] rounded-sm shrink-0">
           <span className="relative flex h-2 w-2">
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75" />
@@ -135,136 +78,246 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           </span>
           <Radio className="w-3.5 h-3.5 text-[#00e5ff]" />
           <span className="font-mono text-[11px] font-semibold tracking-wider text-slate-100 whitespace-nowrap">
-            STOCKLEY PARK // VOR-01
+            {isPro && <span className="hidden 2xl:inline">STOCKLEY PARK // </span>}
+            VOR-01
           </span>
         </div>
 
-        {/* Active Match Fixture Badge */}
-        <div className="hidden xl:flex items-center gap-1.5 px-2 py-1 bg-[#06080d] border border-[#1f2b3e] rounded-sm font-mono text-[11px] shrink-0">
-          <span
-            className="w-1.5 h-3 rounded-[1px]"
-            style={{ backgroundColor: incident.homeTeam.kit.primary }}
-          />
-          <span className="font-bold text-slate-100">{incident.homeTeam.code}</span>
-          <span className="px-1 bg-[#141c2b] text-white font-bold rounded-[1px]">
-            {incident.homeTeam.score} - {incident.awayTeam.score}
-          </span>
-          <span className="font-bold text-slate-100">{incident.awayTeam.code}</span>
-          <span
-            className="w-1.5 h-3 rounded-[1px]"
-            style={{ backgroundColor: incident.awayTeam.kit.primary }}
-          />
-          <span className="text-[#ffb300] font-semibold ml-1">{incident.minute}</span>
-        </div>
+        {/* Active Match Fixture Badge (Pro / wide screens) */}
+        {isPro && (
+          <div className="hidden 2xl:flex items-center gap-1.5 px-2 py-1 bg-[#06080d] border border-[#1f2b3e] rounded-sm font-mono text-[11px] shrink-0">
+            <span
+              className="w-1.5 h-3 rounded-[1px]"
+              style={{ backgroundColor: incident.homeTeam.kit.primary }}
+            />
+            <span className="font-bold text-slate-100">{incident.homeTeam.code}</span>
+            <span className="px-1 bg-[#141c2b] text-white font-bold rounded-[1px]">
+              {incident.homeTeam.score} - {incident.awayTeam.score}
+            </span>
+            <span className="font-bold text-slate-100">{incident.awayTeam.code}</span>
+            <span
+              className="w-1.5 h-3 rounded-[1px]"
+              style={{ backgroundColor: incident.awayTeam.kit.primary }}
+            />
+            <span className="text-[#ffb300] font-semibold ml-1">{incident.minute}</span>
+          </div>
+        )}
 
-        {/* Case Title & Category / Blitz Chip */}
+        {/* Mode / Category Chips & Incident Title */}
         <div className="flex items-center gap-1.5 min-w-0">
+          {isLiveWatch && (
+            <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold tracking-wider border rounded-sm shrink-0 bg-rose-500/20 text-rose-200 border-rose-400/60 flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+              <span>LIVE WATCH</span>
+            </span>
+          )}
+          {isAcademy && academySession && (
+            <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold tracking-wider border rounded-sm shrink-0 bg-amber-500/20 text-amber-200 border-amber-400/60">
+              ACADEMY R{academySession.roundIndex + 1}/{academySession.totalRounds}
+            </span>
+          )}
           <span
             className={`px-1.5 py-0.5 text-[10px] font-mono font-bold tracking-wider border rounded-sm shrink-0 ${categoryBadge.classes}`}
           >
-            {categoryBadge.label}
+            {isPro ? categoryBadge.label : categoryBadge.shortLabel}
           </span>
-          {incident.isProcedural && (
+          {incident.isProcedural && !isSpecialMode && (
             <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold tracking-wider border rounded-sm shrink-0 bg-violet-500/20 text-violet-200 border-violet-400/50">
               BLITZ #{incident.blitzSeed ?? incident.index}
             </span>
           )}
-          <span className="font-display text-base font-bold tracking-wide uppercase text-slate-100 truncate">
-            {incident.isProcedural
-              ? incident.title
-              : `#${String(incident.index).padStart(2, '0')} ${incident.title}`}
+          <span className="font-display text-sm sm:text-base font-bold tracking-wide uppercase text-slate-100 truncate">
+            {isAcademy && academySession
+              ? academySession.drill.title
+              : incident.isProcedural || isLiveWatch
+                ? incident.title
+                : `#${String(incident.index).padStart(2, '0')} ${incident.title}`}
           </span>
         </div>
       </div>
 
-      {/* Center: Live Check Clock + Matchday Progress Pill + Career Rank */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      {/* Center + Right Controls: cleanly wrap on narrow tablets without colliding */}
+      <div className="flex flex-wrap items-center justify-end gap-1.5 max-w-full">
+        {/* Two-Tier Operator Mode Segmented Toggle */}
         <div
-          className={`flex items-center gap-1.5 px-2 py-1 border rounded-sm font-mono text-xs font-semibold transition-colors ${clockClasses}`}
-          title="Elapsed VOR check duration (Target <= 60s)"
+          className="flex items-center bg-[#06080d] border border-[#1f2b3e] rounded-sm p-0.5 gap-0.5"
+          role="group"
+          aria-label="Operator Mode"
+        >
+          <button
+            type="button"
+            onClick={() => onChangeOperatorMode('standard')}
+            aria-pressed={operatorMode === 'standard'}
+            title="Standard Mode (Assisted): Guided workflow, plain-English controls, uncluttered viewport"
+            className={`h-7 px-2 rounded-[2px] font-mono text-[10px] font-bold tracking-wider transition-colors ${
+              operatorMode === 'standard'
+                ? 'bg-cyan-500/25 border border-[#00e5ff] text-cyan-100 shadow-[0_0_8px_rgba(0,229,255,0.2)]'
+                : 'border border-transparent text-slate-400 hover:text-slate-200 hover:bg-[#141c2b]'
+            }`}
+          >
+            STANDARD
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeOperatorMode('pro')}
+            aria-pressed={operatorMode === 'pro'}
+            title="Pro VOR Mode: Full broadcast telemetry, EVS jog wheel, multi-view matrix & 1cm micro-nudge"
+            className={`h-7 px-2 rounded-[2px] font-mono text-[10px] font-bold tracking-wider transition-colors ${
+              operatorMode === 'pro'
+                ? 'bg-amber-500/25 border border-[#ffb300] text-amber-100 shadow-[0_0_8px_rgba(255,179,0,0.2)]'
+                : 'border border-transparent text-slate-400 hover:text-slate-200 hover:bg-[#141c2b]'
+            }`}
+          >
+            PRO VOR
+          </button>
+        </div>
+
+        {/* Live Check Clock */}
+        <div
+          className={`flex items-center gap-1 px-2 py-1 border rounded-sm font-mono text-xs font-semibold transition-colors ${clockClasses}`}
+          title="Elapsed VAR check duration (Target <= 60s)"
         >
           <Clock className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden 2xl:inline text-[10px] uppercase tracking-wider opacity-80">
-            CHECK:
-          </span>
+          {isPro && (
+            <span className="hidden 2xl:inline text-[10px] uppercase tracking-wider opacity-80">
+              CHECK:
+            </span>
+          )}
           <span className="tabular-nums font-bold">{formatCheckClock(elapsedSec)}</span>
         </div>
 
-        {/* Matchday Weekend Progress Pill */}
-        <button
-          type="button"
-          onClick={onOpenMatchdaySummary}
-          title="Open 5-Match Matchday Weekend Review"
-          className={`h-8 px-2 border rounded-sm font-mono text-[10px] font-bold flex items-center gap-1.5 transition-colors ${
-            mdReady
-              ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200 hover:bg-emerald-500/30'
-              : 'bg-[#06080d] border-[#1f2b3e] text-slate-200 hover:border-cyan-500/50 hover:text-cyan-300'
-          }`}
-        >
-          <Calendar className="w-3.5 h-3.5 text-[#00e5ff]" />
-          <span className="tabular-nums">
-            MD {mdEntries.length}/{mdTarget}
-          </span>
-        </button>
+        {/* Matchday Weekend Progress Pill (Pro VOR only to keep Standard header calm) */}
+        {isPro && (
+          <button
+            type="button"
+            onClick={onOpenMatchdaySummary}
+            title="Open 5-Match Matchday Weekend Review"
+            className={`h-8 px-2 border rounded-sm font-mono text-[10px] font-bold flex items-center gap-1.5 transition-colors ${
+              mdReady
+                ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200 hover:bg-emerald-500/30'
+                : 'bg-[#06080d] border-[#1f2b3e] text-slate-200 hover:border-cyan-500/50 hover:text-cyan-300'
+            }`}
+          >
+            <Calendar className="w-3.5 h-3.5 text-[#00e5ff]" />
+            <span className="tabular-nums">
+              MD {mdEntries.length}/{mdTarget}
+            </span>
+          </button>
+        )}
 
-        <div className="hidden lg:flex items-center gap-1.5 px-2 py-1 bg-[#06080d] border border-[#1f2b3e] rounded-sm shrink-0">
+        {/* Career Rank Badge (6-tier progression) */}
+        <div
+          className="hidden lg:flex items-center gap-1.5 px-2 py-1 bg-[#06080d] border border-[#1f2b3e] rounded-sm shrink-0"
+          title={
+            accuracyPct !== null
+              ? `Career Rank: ${rank.label} (${accuracyPct}% accuracy)`
+              : `Career Rank: ${rank.label}`
+          }
+        >
           <Award className="w-3.5 h-3.5 text-[#ffb300] shrink-0" />
           <span
-            className={`px-1.5 py-0.5 text-[10px] font-mono font-bold tracking-wider border rounded-sm ${rank.classes}`}
+            className={`px-1.5 py-0.5 text-[10px] font-mono font-bold tracking-wider border rounded-sm whitespace-nowrap ${rank.classes}`}
           >
             {rank.label}
           </span>
-          <span className="font-mono text-[11px] font-semibold text-slate-300 tabular-nums ml-0.5">
-            {accuracyPct !== null ? `${accuracyPct}% ACC` : '--% ACC'}
-          </span>
+          {isPro && (
+            <span className="hidden 2xl:inline font-mono text-[11px] font-semibold text-slate-300 tabular-nums ml-0.5">
+              {accuracyPct !== null ? `${accuracyPct}% ACC` : '--% ACC'}
+            </span>
+          )}
         </div>
       </div>
 
-      {/* Right: VAR Blitz, Cinema Mode, Audio Mute, Protocol Guide, Incidents Selector */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      {/* Right: Exit Special Mode / Live Watch / Academy / Blitz / Cinema / Mute / Help / Incidents */}
+      <div className="flex flex-wrap items-center gap-1 shrink-0 max-w-full">
+        {isSpecialMode && onExitSpecialMode && (
+          <button
+            type="button"
+            onClick={onExitSpecialMode}
+            title={isAcademy ? 'Exit Academy Drill' : 'Exit Live Match Watch'}
+            className="h-8 px-2 flex items-center gap-1 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/60 text-rose-100 rounded-sm font-mono text-[10px] font-bold tracking-wider transition-colors"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">
+              {isAcademy ? 'EXIT DRILL' : 'EXIT LIVE'}
+            </span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => onStartLiveWatch()}
+          aria-pressed={isLiveWatch}
+          title="Live Match Watch: Spot offences in real time and hit [Space] to stop play for VAR"
+          className={`h-8 px-2 flex items-center gap-1 border rounded-sm font-mono text-[10px] font-bold tracking-wider transition-colors ${
+            isLiveWatch
+              ? 'bg-rose-500/25 border-rose-400 text-rose-100 shadow-[0_0_10px_rgba(255,46,76,0.25)]'
+              : 'bg-[#141c2b] hover:bg-rose-500/15 border-[#1f2b3e] hover:border-rose-400/55 text-slate-200 hover:text-rose-200'
+          }`}
+        >
+          <Eye className="w-3.5 h-3.5 text-rose-400" />
+          <span className="hidden md:inline">LIVE WATCH</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenAcademy}
+          aria-pressed={isAcademy}
+          title="VAR Academy: 60-second timed calibration & law drills"
+          className={`h-8 px-2 flex items-center gap-1 border rounded-sm font-mono text-[10px] font-bold tracking-wider transition-colors ${
+            isAcademy
+              ? 'bg-amber-500/25 border-amber-400 text-amber-100 shadow-[0_0_10px_rgba(255,179,0,0.25)]'
+              : 'bg-[#141c2b] hover:bg-amber-500/15 border-[#1f2b3e] hover:border-amber-400/55 text-slate-200 hover:text-amber-200'
+          }`}
+        >
+          <GraduationCap className="w-3.5 h-3.5 text-[#ffb300]" />
+          <span className="hidden md:inline">ACADEMY</span>
+        </button>
+
         <button
           type="button"
           onClick={() => onStartBlitz('mixed')}
           title="Launch Endless Procedural VAR Blitz Case"
-          className="h-8 px-2.5 flex items-center gap-1 bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/55 text-violet-200 rounded-sm font-mono text-[11px] font-bold tracking-wider transition-colors"
+          className="h-8 px-2 flex items-center gap-1 bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/55 text-violet-200 rounded-sm font-mono text-[10px] font-bold tracking-wider transition-colors"
         >
           <Zap className="w-3.5 h-3.5 text-[#ffb300]" />
-          <span className="hidden md:inline">VAR BLITZ</span>
+          <span className="hidden xl:inline">{isPro ? 'VAR BLITZ' : 'BLITZ'}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={onToggleCinemaMode}
-          aria-pressed={cinemaMode}
-          aria-label="Toggle Cinema Mode"
-          title="Toggle Cinema Focus Mode [F]"
-          className={`h-8 px-2 flex items-center gap-1 border rounded-sm font-mono text-[11px] font-bold transition-colors ${
-            cinemaMode
-              ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
-              : 'bg-[#141c2b] border-[#1f2b3e] hover:border-cyan-500/50 text-slate-200 hover:text-cyan-300'
-          }`}
-        >
-          {cinemaMode ? (
-            <Minimize2 className="w-3.5 h-3.5" />
-          ) : (
-            <Maximize2 className="w-3.5 h-3.5" />
-          )}
-          <span className="hidden xl:inline">[F]</span>
-        </button>
+        {isPro && (
+          <button
+            type="button"
+            onClick={onToggleCinemaMode}
+            aria-pressed={cinemaMode}
+            aria-label="Toggle Cinema Mode"
+            title="Toggle Cinema Focus Mode [F]"
+            className={`h-8 px-2 flex items-center gap-1 border rounded-sm font-mono text-[10px] font-bold transition-colors ${
+              cinemaMode
+                ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                : 'bg-[#141c2b] border-[#1f2b3e] hover:border-cyan-500/50 text-slate-200 hover:text-cyan-300'
+            }`}
+          >
+            {cinemaMode ? (
+              <Minimize2 className="w-3.5 h-3.5" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden 2xl:inline">[F]</span>
+          </button>
+        )}
 
         <button
           type="button"
           onClick={onToggleMute}
           aria-label={muted ? 'Unmute VOR audio' : 'Mute VOR audio'}
           title={muted ? 'Unmute Audio' : 'Mute Audio'}
-          className={`h-8 px-2 flex items-center gap-1 border rounded-sm font-mono text-[11px] font-semibold transition-colors ${
+          className={`h-8 px-2 flex items-center gap-1 border rounded-sm font-mono text-[10px] font-semibold transition-colors ${
             muted
               ? 'bg-[#141c2b] border-rose-500/40 text-rose-300 hover:bg-rose-500/15'
               : 'bg-[#141c2b] border-[#1f2b3e] text-slate-200 hover:border-cyan-500/50 hover:text-cyan-300'
           }`}
         >
           {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-          <span className="hidden 2xl:inline">{muted ? 'MUTED' : 'AUDIO'}</span>
         </button>
 
         <button
@@ -272,19 +325,20 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           onClick={onOpenProtocolGuide}
           aria-label="Open IFAB VAR Protocol Guide"
           title="IFAB VAR Protocol Guide (?)"
-          className="h-8 px-2.5 flex items-center gap-1 bg-[#141c2b] border border-[#1f2b3e] hover:border-cyan-500/50 text-slate-200 hover:text-cyan-300 rounded-sm font-mono text-[11px] font-bold transition-colors"
+          className="h-8 px-2 flex items-center gap-1 bg-[#141c2b] border border-[#1f2b3e] hover:border-cyan-500/50 text-slate-200 hover:text-cyan-300 rounded-sm font-mono text-[11px] font-bold transition-colors"
         >
           <HelpCircle className="w-3.5 h-3.5" />
-          <span>?</span>
         </button>
 
         <button
           type="button"
           onClick={onOpenCaseSelector}
-          className="h-8 px-2.5 flex items-center gap-1.5 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/50 text-cyan-200 rounded-sm font-mono text-[11px] font-bold tracking-wider transition-colors"
+          className="h-8 px-2.5 flex items-center gap-1.5 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/50 text-cyan-200 rounded-sm font-mono text-[10px] font-bold tracking-wider transition-colors"
         >
           <FolderOpen className="w-3.5 h-3.5 text-[#00e5ff]" />
-          <span>INCIDENTS ({totalCuratedCount})</span>
+          <span>
+            {isPro ? `INCIDENTS (${totalCuratedCount})` : `CASES (${totalCuratedCount})`}
+          </span>
         </button>
       </div>
     </header>

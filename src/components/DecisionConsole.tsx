@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Flag,
   Layers,
+  Lock,
   Radio,
   Send,
   ShieldCheck,
@@ -11,24 +12,27 @@ import {
 import { DecisionConsoleProps } from '../types/ui';
 import { OnFieldCall, VarActionType } from '../types/var';
 
-function getActionBadge(actionType: VarActionType): {
+function getActionBadge(
+  actionType: VarActionType,
+  isPro: boolean
+): {
   label: string;
   classes: string;
 } {
   switch (actionType) {
     case 'CONFIRM_ON_FIELD':
       return {
-        label: 'CONFIRM',
+        label: isPro ? 'CONFIRM' : 'Confirm Call',
         classes: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/45',
       };
     case 'FACTUAL_OVERTURN':
       return {
-        label: 'FACTUAL OVERTURN',
+        label: isPro ? 'FACTUAL OVERTURN' : 'Factual Overturn (Direct)',
         classes: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/45',
       };
     case 'RECOMMEND_OFR':
       return {
-        label: 'RECOMMEND OFR',
+        label: isPro ? 'RECOMMEND OFR' : 'Send Ref to Monitor (OFR)',
         classes: 'bg-amber-500/15 text-amber-300 border-amber-500/45',
       };
   }
@@ -50,9 +54,13 @@ export const DecisionConsole: React.FC<DecisionConsoleProps> = ({
   incident,
   selectedRulingId,
   telemetry,
+  operatorMode,
+  guidedSteps,
+  disabledReason,
   onSelectRuling,
   onSubmitDecision,
 }) => {
+  const isPro = operatorMode === 'pro';
   const selectedRuling =
     incident.rulingOptions.find((r) => r.id === selectedRulingId) ?? null;
 
@@ -60,6 +68,16 @@ export const DecisionConsole: React.FC<DecisionConsoleProps> = ({
   const totalAngles = incident.cameras.length;
   const multiAngleReady = angleCount >= 2;
   const speedUsed = telemetry.usedSlowMo || telemetry.usedFrameStep;
+
+  const guidedDoneCount = [
+    guidedSteps.step1Scrubbed,
+    guidedSteps.step2AngleChecked,
+    guidedSteps.step3VerifiedTool,
+    guidedSteps.step4RulingSelected,
+  ].filter(Boolean).length;
+
+  const hasDisabledReason = Boolean(disabledReason);
+  const canSubmit = Boolean(selectedRuling) && !hasDisabledReason;
 
   return (
     <section className="w-full flex-1 min-h-0 bg-[#0d121c] border border-[#1f2b3e] rounded-sm p-2.5 flex flex-col gap-2 select-none">
@@ -92,7 +110,9 @@ export const DecisionConsole: React.FC<DecisionConsoleProps> = ({
             <Layers className="w-3.5 h-3.5 text-violet-300 shrink-0 mt-0.5" />
             <div className="min-w-0">
               <div className="font-mono text-[9px] font-bold tracking-wider text-violet-200 uppercase">
-                APP 2-PHASE CHECK REQUIRED ({incident.appPhases.length} STAGES)
+                {isPro
+                  ? `APP 2-PHASE CHECK REQUIRED (${incident.appPhases.length} STAGES)`
+                  : '2-PHASE BUILDUP CHECK REQUIRED'}
               </div>
               <div className="font-sans text-[10px] text-slate-300 leading-snug">
                 {incident.appPhases.map((p) => `P${p.phase}: ${p.label}`).join(' → ')}
@@ -105,17 +125,29 @@ export const DecisionConsole: React.FC<DecisionConsoleProps> = ({
       {/* Middle: Selectable Official Ruling Options */}
       <div className="flex items-center justify-between shrink-0">
         <span className="font-mono text-[10px] font-bold tracking-wider uppercase text-slate-400">
-          SELECT VAR RULING PROTOCOL
+          {isPro ? 'SELECT VAR RULING PROTOCOL' : 'CHOOSE FINAL VAR CALL'}
         </span>
-        <span className="font-mono text-[9px] text-slate-500">
-          {incident.rulingOptions.length} OPTIONS
-        </span>
+        {isPro ? (
+          <span className="font-mono text-[9px] text-slate-500">
+            {incident.rulingOptions.length} OPTIONS
+          </span>
+        ) : (
+          <span
+            className={`px-1.5 py-[1px] rounded-[2px] border font-mono text-[9px] font-bold ${
+              guidedDoneCount >= 4
+                ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300'
+                : 'bg-[#06080d] border-[#1f2b3e] text-slate-400'
+            }`}
+          >
+            {guidedDoneCount}/4 STEPS READY
+          </span>
+        )}
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 flex flex-col gap-1.5">
         {incident.rulingOptions.map((option) => {
           const isSelected = option.id === selectedRulingId;
-          const badge = getActionBadge(option.actionType);
+          const badge = getActionBadge(option.actionType, isPro);
 
           return (
             <button
@@ -167,81 +199,104 @@ export const DecisionConsole: React.FC<DecisionConsoleProps> = ({
         })}
       </div>
 
-      {/* Bottom: Live Process Telemetry Mini-Checklist + Transmit Verdict CTA */}
+      {/* Bottom: Disabled Reason Banner + Pro Telemetry Checklist + Transmit CTA */}
       <div className="pt-1.5 border-t border-[#1f2b3e] flex flex-col gap-2 shrink-0">
-        <div className="bg-[#06080d] border border-[#1f2b3e] rounded-sm px-2 py-1.5 flex flex-wrap items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1 font-mono text-[9px] font-bold uppercase text-slate-400">
-            <ShieldCheck className="w-3 h-3 text-[#00e5ff]" />
-            <span>TELEMETRY</span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1">
-            <span
-              className={`px-1.5 py-0.5 rounded-[2px] border font-mono text-[9px] font-bold flex items-center gap-1 ${
-                multiAngleReady
-                  ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300'
-                  : 'bg-[#141c2b] border-[#1f2b3e] text-slate-400'
-              }`}
-            >
-              {multiAngleReady && <CheckCircle2 className="w-2.5 h-2.5" />}
-              ANGLES {angleCount}/{totalAngles}
-            </span>
-
-            <span
-              className={`px-1.5 py-0.5 rounded-[2px] border font-mono text-[9px] font-bold ${
-                telemetry.usedRealTime
-                  ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300'
-                  : 'bg-[#141c2b] border-[#1f2b3e] text-slate-500'
-              }`}
-            >
-              1.0x
-            </span>
-
-            <span
-              className={`px-1.5 py-0.5 rounded-[2px] border font-mono text-[9px] font-bold ${
-                speedUsed
-                  ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-300'
-                  : 'bg-[#141c2b] border-[#1f2b3e] text-slate-500'
-              }`}
-            >
-              SLO-MO
-            </span>
-
-            <span
-              className={`px-1.5 py-0.5 rounded-[2px] border font-mono text-[9px] font-bold ${
-                telemetry.usedZoom
-                  ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-300'
-                  : 'bg-[#141c2b] border-[#1f2b3e] text-slate-500'
-              }`}
-            >
-              ZOOM
+        {disabledReason && (
+          <div
+            role="status"
+            className="px-2.5 py-1.5 bg-rose-500/15 border border-rose-400/60 rounded-sm flex items-start gap-2"
+          >
+            <Lock className="w-3.5 h-3.5 text-rose-300 shrink-0 mt-0.5" />
+            <span className="font-mono text-[10px] font-bold text-rose-100 leading-snug">
+              {disabledReason}
             </span>
           </div>
-        </div>
+        )}
+
+        {isPro && (
+          <div className="bg-[#06080d] border border-[#1f2b3e] rounded-sm px-2 py-1.5 flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1 font-mono text-[9px] font-bold uppercase text-slate-400">
+              <ShieldCheck className="w-3 h-3 text-[#00e5ff]" />
+              <span>TELEMETRY</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              <span
+                className={`px-1.5 py-0.5 rounded-[2px] border font-mono text-[9px] font-bold flex items-center gap-1 ${
+                  multiAngleReady
+                    ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300'
+                    : 'bg-[#141c2b] border-[#1f2b3e] text-slate-400'
+                }`}
+              >
+                {multiAngleReady && <CheckCircle2 className="w-2.5 h-2.5" />}
+                ANGLES {angleCount}/{totalAngles}
+              </span>
+
+              <span
+                className={`px-1.5 py-0.5 rounded-[2px] border font-mono text-[9px] font-bold ${
+                  telemetry.usedRealTime
+                    ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300'
+                    : 'bg-[#141c2b] border-[#1f2b3e] text-slate-500'
+                }`}
+              >
+                1.0x
+              </span>
+
+              <span
+                className={`px-1.5 py-0.5 rounded-[2px] border font-mono text-[9px] font-bold ${
+                  speedUsed
+                    ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-300'
+                    : 'bg-[#141c2b] border-[#1f2b3e] text-slate-500'
+                }`}
+              >
+                SLO-MO
+              </span>
+
+              <span
+                className={`px-1.5 py-0.5 rounded-[2px] border font-mono text-[9px] font-bold ${
+                  telemetry.usedZoom
+                    ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-300'
+                    : 'bg-[#141c2b] border-[#1f2b3e] text-slate-500'
+                }`}
+              >
+                ZOOM
+              </span>
+            </div>
+          </div>
+        )}
 
         <button
           type="button"
-          disabled={!selectedRuling}
+          disabled={!canSubmit}
           onClick={() => {
-            if (selectedRuling) {
+            if (canSubmit && selectedRuling) {
               onSubmitDecision(selectedRuling);
             }
           }}
           className={`w-full py-2.5 px-3 rounded-sm border font-display text-base font-extrabold tracking-widest uppercase flex items-center justify-center gap-2 transition-all ${
-            selectedRuling
+            canSubmit
               ? 'bg-gradient-to-r from-cyan-500 to-[#00e5ff] hover:from-cyan-400 hover:to-cyan-300 border-cyan-200 text-slate-950 shadow-[0_0_20px_rgba(0,229,255,0.35)] cursor-pointer'
               : 'bg-[#141c2b] border-[#1f2b3e] text-slate-500 cursor-not-allowed'
           }`}
         >
-          {selectedRuling ? (
+          {hasDisabledReason ? (
+            <>
+              <Lock className="w-4 h-4 text-rose-400/70" />
+              <span>STOP PLAY TO SUBMIT VERDICT</span>
+            </>
+          ) : selectedRuling ? (
             <>
               <Send className="w-4 h-4" />
-              <span>TRANSMIT OFFICIAL VAR VERDICT</span>
+              <span>
+                {isPro ? 'TRANSMIT OFFICIAL VAR VERDICT' : 'SUBMIT VAR DECISION'}
+              </span>
             </>
           ) : (
             <>
               <Radio className="w-4 h-4 opacity-50" />
-              <span>SELECT RULING TO TRANSMIT</span>
+              <span>
+                {isPro ? 'SELECT RULING TO TRANSMIT' : 'SELECT A CALL ABOVE'}
+              </span>
             </>
           )}
         </button>

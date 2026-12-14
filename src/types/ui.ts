@@ -1,11 +1,15 @@
 import { MutableRefObject } from 'react';
 import {
+  AcademyDrillDefinition,
+  AcademyDrillId,
+  AcademyDrillResult,
   ActiveVarTool,
   CalibrationState,
   CameraId,
   CareerStats,
   EvaluatedVerdict,
   InspectionTelemetry,
+  LiveWatchEvaluation,
   RulingOption,
   StadiumVerdictState,
   TimelineEvent,
@@ -14,6 +18,12 @@ import {
 } from './var';
 
 export type ViewMode = 'single' | 'dual' | 'quad';
+
+export type OperatorMode = 'standard' | 'pro';
+
+export type GamePlayMode = 'review' | 'live_watch' | 'academy';
+
+export type LiveWatchPhase = 'watching' | 'stopped_checking' | 'completed';
 
 export type BlitzCategoryFilter = 'mixed' | VarCategory;
 
@@ -42,6 +52,37 @@ export interface HoverCalibrationReadout {
   snappedActorLabel?: string;
 }
 
+export interface GuidedStepStatus {
+  step1Scrubbed: boolean;
+  step2AngleChecked: boolean;
+  step3VerifiedTool: boolean;
+  step4RulingSelected: boolean;
+}
+
+export interface LiveWatchSessionState {
+  active: boolean;
+  phase: LiveWatchPhase;
+  stopTimeSec: number | null;
+  stopFrame: number | null;
+  timingResult: LiveWatchEvaluation | null;
+}
+
+export interface AcademySessionState {
+  active: boolean;
+  drill: AcademyDrillDefinition;
+  roundIndex: number; // 0-based
+  totalRounds: number;
+  remainingSec: number;
+  roundScores: number[];
+  roundsPassed: number;
+  lastRoundFeedback: {
+    passed: boolean;
+    headline: string;
+    score: number;
+  } | null;
+  finishedResult: AcademyDrillResult | null;
+}
+
 export interface VarViewportCanvasProps {
   incident: VarIncident;
   playbackRef: MutableRefObject<PlaybackRefState>;
@@ -67,6 +108,10 @@ export interface VarViewportCanvasProps {
   broadcastOverlay: BroadcastOverlaySettings;
   stadiumVerdict: StadiumVerdictState | null;
   timelineEvents: TimelineEvent[];
+  freeOrbit?: boolean;
+  onToggleFreeOrbit?: () => void;
+  gltReplayActive?: boolean;
+  smoothCameraCut?: boolean;
 }
 
 export interface HeaderBarProps {
@@ -76,12 +121,20 @@ export interface HeaderBarProps {
   elapsedSec: number;
   muted: boolean;
   cinemaMode: boolean;
+  operatorMode: OperatorMode;
+  playMode: GamePlayMode;
+  academySession: AcademySessionState | null;
+  liveWatchSession: LiveWatchSessionState | null;
+  onChangeOperatorMode: (mode: OperatorMode) => void;
   onToggleMute: () => void;
   onToggleCinemaMode: () => void;
   onOpenCaseSelector: () => void;
   onOpenProtocolGuide: () => void;
   onStartBlitz: (category?: BlitzCategoryFilter) => void;
+  onStartLiveWatch: (sequenceId?: string) => void;
+  onOpenAcademy: () => void;
   onOpenMatchdaySummary: () => void;
+  onExitSpecialMode?: () => void;
 }
 
 export interface BroadcastHudProps {
@@ -102,7 +155,12 @@ export interface BroadcastHudProps {
   stadiumVerdict: StadiumVerdictState | null;
   cinemaMode: boolean;
   showRadar: boolean;
+  operatorMode: OperatorMode;
+  freeOrbit: boolean;
   playbackRef: MutableRefObject<PlaybackRefState>;
+  liveWatchSession?: LiveWatchSessionState | null;
+  academySession?: AcademySessionState | null;
+  commsDismissed?: boolean;
   onSelectCamera: (camId: CameraId) => void;
   onFocusPaneCamera?: (camId: CameraId) => void;
   onSelectViewMode: (mode: ViewMode) => void;
@@ -112,6 +170,12 @@ export interface BroadcastHudProps {
   onToggleFocusPeaking: () => void;
   onToggleRadar: () => void;
   onToggleCinemaMode: () => void;
+  onToggleFreeOrbit: () => void;
+  onToggleGltReplay?: () => void;
+  onToggleCommsDismissed?: () => void;
+  onJumpToRecommendedAngle?: () => void;
+  onJumpToKeyFrame?: () => void;
+  onStopPlayLiveWatch?: () => void;
   onSkipVerdictPreview?: () => void;
 }
 
@@ -126,6 +190,8 @@ export interface CameraDeckProps {
   showRadar: boolean;
   broadcastOverlay: BroadcastOverlaySettings;
   cinemaMode: boolean;
+  operatorMode: OperatorMode;
+  freeOrbit: boolean;
   onSelectCamera: (id: CameraId) => void;
   onToggleViewMode: (mode: ViewMode) => void;
   onSetDualSlot: (slotIndex: 0 | 1, camId: CameraId) => void;
@@ -134,6 +200,8 @@ export interface CameraDeckProps {
   onToggleBroadcastOverlay: () => void;
   onToggleFocusPeaking: () => void;
   onToggleCinemaMode: () => void;
+  onToggleFreeOrbit: () => void;
+  onJumpToRecommendedAngle?: () => void;
   onResetZoom: () => void;
   onStepZoom: (delta: number) => void;
 }
@@ -145,12 +213,16 @@ export interface PlaybackConsoleProps {
   speed: number;
   kickFrame: number | null;
   timelineEvents: TimelineEvent[];
+  operatorMode: OperatorMode;
+  liveWatchWatching?: boolean;
   onTogglePlay: () => void;
   onSeekFrame: (frame: number) => void;
   onStepFrame: (delta: number) => void;
   onSetSpeed: (speed: number) => void;
   onJumpToDefault: () => void;
+  onJumpToKeyFrame?: () => void;
   onJumpToKickFrame: () => void;
+  onStopPlayLiveWatch?: () => void;
 }
 
 export interface CalibrationToolsPanelProps {
@@ -158,18 +230,26 @@ export interface CalibrationToolsPanelProps {
   currentFrame: number;
   activeTool: ActiveVarTool;
   calibration: CalibrationState;
+  operatorMode: OperatorMode;
+  guidedSteps: GuidedStepStatus;
   onSelectTool: (tool: ActiveVarTool) => void;
   onMarkKickFrame: () => void;
   onNudgeOffsideLine: (target: 'defender' | 'attacker', deltaCm: number) => void;
   onToggleSaot: () => void;
   onToggleLineLaser: () => void;
+  onToggleGltReplay?: () => void;
   onClearCalibration: () => void;
+  onJumpToKeyFrame: () => void;
+  onJumpToRecommendedAngle: () => void;
 }
 
 export interface DecisionConsoleProps {
   incident: VarIncident;
   selectedRulingId: string | null;
   telemetry: InspectionTelemetry;
+  operatorMode: OperatorMode;
+  guidedSteps: GuidedStepStatus;
+  disabledReason?: string | null;
   onSelectRuling: (rulingId: string) => void;
   onSubmitDecision: (ruling: RulingOption) => void;
 }
@@ -179,8 +259,10 @@ export interface VerdictReportModalProps {
   verdict: EvaluatedVerdict;
   calibration: CalibrationState;
   career: CareerStats;
+  liveWatchTiming?: LiveWatchEvaluation | null;
   onNextIncident: () => void;
   onNextBlitz?: () => void;
+  onNextLiveWatch?: () => void;
   onReplayIncident: () => void;
   onReplayStadiumReaction?: () => void;
   onOpenCaseSelector: () => void;
@@ -189,10 +271,22 @@ export interface VerdictReportModalProps {
 
 export interface CaseSelectorModalProps {
   incidents: VarIncident[];
+  liveWatchSequences?: VarIncident[];
   currentIncidentId: string;
   career: CareerStats;
   onSelectIncident: (incidentId: string) => void;
   onStartBlitz: (category?: BlitzCategoryFilter) => void;
+  onStartLiveWatch?: (sequenceId?: string) => void;
+  onOpenAcademy?: () => void;
   onOpenMatchdaySummary: () => void;
+  onClose: () => void;
+}
+
+export interface AcademyModalProps {
+  drills: AcademyDrillDefinition[];
+  career: CareerStats;
+  activeSession: AcademySessionState | null;
+  onStartDrill: (drillId: AcademyDrillId) => void;
+  onExitDrill: () => void;
   onClose: () => void;
 }

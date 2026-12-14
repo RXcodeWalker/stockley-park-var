@@ -97,16 +97,51 @@ export function evaluateVarDecision(
     });
     if (toolPassed) processPoints += 25;
     else if (hasBothLines) processPoints += 12;
-  } else if (incident.toolsEnabled.boxLineLaser || incident.toolsEnabled.goalBylineLaser) {
-    toolPassed = telemetry.usedLineOrOffsideTool || telemetry.usedZoom;
-    toolNote = toolPassed
-      ? 'Used 3D pitch-line laser / optical zoom to verify millimeter boundary.'
-      : 'Recommended: engage 3D Boundary Laser or Optical Zoom on tight line calls.';
+  } else if (truth.gltTruth) {
+    toolPassed = Boolean(
+      calibration.gltReplayActive || calibration.lineLaserEnabled || telemetry.usedZoom
+    );
+    toolNote = calibration.gltReplayActive
+      ? 'Verified millimeter goal-line margin with 3D GLT Hawk-Eye Virtual Replay.'
+      : toolPassed
+        ? 'Verified goal-line boundary via 3D Line Laser / Optical Zoom (engage GLT Replay for Hawk-Eye sphere view).'
+        : 'Recommended: engage GLT Virtual Replay, Goal-Line Laser, or Optical Zoom on goal-line calls.';
     processChecklist.push({
-      label: 'Boundary Laser / Optical Zoom',
+      label: 'GLT Virtual Replay / Goal-Line Calibration',
       passed: toolPassed,
       note: toolNote,
     });
+    if (toolPassed) processPoints += 25;
+  } else if (incident.toolsEnabled.boxLineLaser || incident.toolsEnabled.goalBylineLaser) {
+    toolPassed = telemetry.usedLineOrOffsideTool || telemetry.usedZoom;
+    if (incident.category === 'penalty_procedure') {
+      toolNote = toolPassed
+        ? 'Verified Law 14 goal-line / 18-yard boundary or boot contact via Laser / Optical Zoom.'
+        : 'Recommended: use Goal-Line / 18-Yard Laser or Optical Zoom to verify Law 14 compliance.';
+      processChecklist.push({
+        label: 'Law 14 Line Laser / Optical Zoom',
+        passed: toolPassed,
+        note: toolNote,
+      });
+    } else if (incident.category === 'dogso') {
+      toolNote = toolPassed
+        ? 'Verified penalty-area location & contact zone via Boundary Laser, Contact Marker, or Optical Zoom.'
+        : 'Recommended: use 18-Yard Laser, Contact Pin, or Optical Zoom to verify DOGSO challenge.';
+      processChecklist.push({
+        label: 'Box Laser / Contact Pin / Zoom',
+        passed: toolPassed,
+        note: toolNote,
+      });
+    } else {
+      toolNote = toolPassed
+        ? 'Used 3D pitch-line laser / optical zoom to verify millimeter boundary.'
+        : 'Recommended: engage 3D Boundary Laser or Optical Zoom on tight line calls.';
+      processChecklist.push({
+        label: 'Boundary Laser / Optical Zoom',
+        passed: toolPassed,
+        note: toolNote,
+      });
+    }
     if (toolPassed) processPoints += 25;
   } else {
     toolPassed = telemetry.usedZoom || telemetry.usedFrameStep;
