@@ -1,9 +1,14 @@
 import React, { MutableRefObject, useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { evaluateBallState } from '../engine/poseInterpolator';
+import {
+  evaluateActorPose,
+  evaluateBallState,
+  getBodyLandmarkWorldPos,
+} from '../engine/poseInterpolator';
 import { PlaybackRefState } from '../types/ui';
 import {
+  ActorConfig,
   BallKeyframe,
   JumbotronStatus,
   KitStyle,
@@ -94,7 +99,8 @@ interface CornerFlagBufferData {
 
 const FLASH_COUNT = 148;
 const MIST_MAX_COUNT = 400;
-const RAIN_STREAK_COUNT = 460;
+const LOW_MIST_COUNT = 96;
+const RAIN_STREAK_COUNT = 640;
 const GRASS_TUFT_COUNT = 16000;
 
 // Bowl geometry constants — straight stands + 4 seamless 90° corner quadrants
@@ -1051,20 +1057,13 @@ function buildNetMeshBuffer(w: number, h: number, segW: number, segH: number): N
   return { geometry, basePos, pinMask };
 }
 
-function resetNetGeometry(buf: NetMeshBufferData): void {
-  const posAttr = buf.geometry.attributes.position as THREE.BufferAttribute;
-  const arr = posAttr.array as Float32Array;
-  arr.set(buf.basePos);
-  posAttr.needsUpdate = true;
-  buf.geometry.computeVertexNormals();
-}
-
 const GoalStructure: React.FC<{
   side: 1 | -1;
   netTexture: THREE.CanvasTexture;
   ballKeyframes: BallKeyframe[];
   playbackRef?: MutableRefObject<PlaybackRefState>;
-}> = React.memo(({ side, netTexture, ballKeyframes, playbackRef }) => {
+  weather?: WeatherCondition;
+}> = React.memo(({ side, netTexture, ballKeyframes, playbackRef, weather = 'clear' }) => {
   const xLine = side * PITCH.HALF_LENGTH; // ±52.5
   const xBack = side * (PITCH.HALF_LENGTH + 2.2); // ±54.7
   const xMid = (xLine + xBack) * 0.5; // ±53.6
@@ -1074,10 +1073,21 @@ const GoalStructure: React.FC<{
   const depth = 2.2;
   const dirToBack = side;
 
-  const backBuf = useMemo(() => buildNetMeshBuffer(hw * 2, h, 24, 12), [hw, h]);
-  const topBuf = useMemo(() => buildNetMeshBuffer(depth, hw * 2, 12, 12), [depth, hw]);
-  const sideNegBuf = useMemo(() => buildNetMeshBuffer(depth, h, 12, 12), [depth, h]);
-  const sidePosBuf = useMemo(() => buildNetMeshBuffer(depth, h, 12, 12), [depth, h]);
+  const backBuf = useMemo(() => buildNetMeshBuffer(hw * 2, h, 32, 16), [hw, h]);
+  const topBuf = useMemo(() => buildNetMeshBuffer(depth, hw * 2, 16, 16), [depth, hw]);
+  const sideNegBuf = useMemo(() => buildNetMeshBuffer(depth, h, 16, 14), [depth, h]);
+  const sidePosBuf = useMemo(() => buildNetMeshBuffer(depth, h, 16, 14), [depth, h]);
+
+  // Subtle rear diagonal net-tensioning cables connecting upper stanchion corners to ground pegs
+  const tensionCableGeo = useMemo(() => {
+    const start = new THREE.Vector3(xBack, h - 0.08, 0);
+    const end = new THREE.Vector3(xBack + side * 0.85, 0.04, 0);
+    const mid = start.clone().lerp(end, 0.5);
+    const len = start.distanceTo(end);
+    const dir = end.clone().sub(start).normalize();
+    const quat = new THREE.Quaternion().setFromUnitVectors(Y_AXIS, dir);
+    return { mid, len, quat };
+  }, [xBack, h, side]);
 
   useEffect(() => {
     return () => {
@@ -1087,6 +1097,8 @@ const GoalStructure: React.FC<{
       sidePosBuf.geometry.dispose();
     };
   }, [backBuf, topBuf, sideNegBuf, sidePosBuf]);
+
+  const windScale = weather === 'drizzle' ? 0.022 : weather === 'mist' ? 0.015 : 0.009;
 
   const netStateRef = useRef({
     amp: 0,
@@ -1098,13 +1110,15 @@ const GoalStructure: React.FC<{
     impactY: 1.1,
     impactZ: 0,
     wavePhase: 0,
-    isDirty: false,
+    windPhase: side === 1 ? 0 : 1.7,
+    windTick: 0,
   });
 
   useFrame((_, delta) => {
     const dt = Math.min(0.05, Math.max(0.001, delta));
     const pbTime = playbackRef?.current.timeSec ?? -1;
     const ns = netStateRef.current;
+    ns.windPhase += dt * (weather === 'drizzle' ? 2.4 : 1.65);
 
     let inThisGoalNet = false;
     let bx = 0;
@@ -1149,20 +1163,16 @@ const GoalStructure: React.FC<{
       ns.wavePhase += dt * 15.0;
     }
 
-    if (ns.amp < 0.002) {
-      if (ns.isDirty) {
-        resetNetGeometry(backBuf);
-        resetNetGeometry(topBuf);
-        resetNetGeometry(sideNegBuf);
-        resetNetGeometry(sidePosBuf);
-        ns.isDirty = false;
-      }
+    const hasImpact = ns.amp >= 0.002;
+    ns.windTick++;
+    // Throttle ambient-only wind wave updates to every 2nd frame for ultra-low overhead
+    if (!hasImpact && (ns.windTick & 1) === 1) {
       return;
     }
 
-    ns.isDirty = true;
-    const amp = ns.amp;
+    const amp = hasImpact ? ns.amp : 0;
     const phase = ns.wavePhase;
+    const wp = ns.windPhase;
     const ix = ns.impactX;
     const iy = ns.impactY;
     const iz = ns.impactZ;
@@ -1181,13 +1191,19 @@ const GoalStructure: React.FC<{
         const ly = base[i * 3 + 1];
         const worldZ = -lx;
         const worldY = h * 0.5 + ly;
-        const dist = Math.hypot(worldZ - iz, worldY - iy);
-        const pocket = Math.exp(-dist * dist * 1.45) * 0.36 * backStrength;
-        const ripple = Math.sin(dist * 5.8 - phase) * Math.exp(-dist * 0.72) * 0.115 * amp;
-        arr[i * 3 + 2] = side * pin[i] * (pocket + ripple);
+        const wind =
+          (Math.sin(lx * 1.15 + wp) * 0.65 + Math.cos(ly * 1.85 - wp * 1.35) * 0.35) * windScale;
+        let disp = wind;
+        if (hasImpact) {
+          const dist = Math.hypot(worldZ - iz, worldY - iy);
+          const pocket = Math.exp(-dist * dist * 1.45) * 0.39 * backStrength;
+          const ripple = Math.sin(dist * 5.8 - phase) * Math.exp(-dist * 0.72) * 0.125 * amp;
+          disp += pocket + ripple;
+        }
+        arr[i * 3 + 2] = side * pin[i] * disp;
       }
       posAttr.needsUpdate = true;
-      backBuf.geometry.computeVertexNormals();
+      if (hasImpact) backBuf.geometry.computeVertexNormals();
     }
 
     // 2. Deform Top Roof Net (local +X -> +X, local +Y -> +Z, local +Z -> -Y)
@@ -1204,18 +1220,24 @@ const GoalStructure: React.FC<{
         const ly = base[i * 3 + 1];
         const worldX = xMid + lx;
         const worldZ = ly;
-        const dist = Math.hypot(worldX - ix, worldZ - iz);
-        const pocket = Math.exp(-dist * dist * 1.6) * 0.24 * topStrength;
-        const ripple =
-          Math.sin(dist * 6.0 - phase) *
-          Math.exp(-dist * 0.8) *
-          0.08 *
-          amp *
-          (0.35 + 0.65 * topStrength);
-        arr[i * 3 + 2] = -pin[i] * (pocket + ripple);
+        const wind =
+          (Math.sin(ly * 1.2 + wp * 1.1) * 0.6 + Math.cos(lx * 2.1 - wp) * 0.4) * windScale * 0.7;
+        let disp = wind;
+        if (hasImpact) {
+          const dist = Math.hypot(worldX - ix, worldZ - iz);
+          const pocket = Math.exp(-dist * dist * 1.6) * 0.26 * topStrength;
+          const ripple =
+            Math.sin(dist * 6.0 - phase) *
+            Math.exp(-dist * 0.8) *
+            0.085 *
+            amp *
+            (0.35 + 0.65 * topStrength);
+          disp += pocket + ripple;
+        }
+        arr[i * 3 + 2] = -pin[i] * disp;
       }
       posAttr.needsUpdate = true;
-      topBuf.geometry.computeVertexNormals();
+      if (hasImpact) topBuf.geometry.computeVertexNormals();
     }
 
     // 3. Deform Negative-Z Side Net (local +X -> +X, local +Y -> +Y, local +Z -> +Z)
@@ -1232,18 +1254,26 @@ const GoalStructure: React.FC<{
         const ly = base[i * 3 + 1];
         const worldX = xMid + lx;
         const worldY = h * 0.5 + ly;
-        const dist = Math.hypot(worldX - ix, worldY - iy);
-        const pocket = Math.exp(-dist * dist * 1.6) * 0.24 * sStrength;
-        const ripple =
-          Math.sin(dist * 6.0 - phase) *
-          Math.exp(-dist * 0.8) *
-          0.085 *
-          amp *
-          (0.3 + 0.7 * sStrength);
-        arr[i * 3 + 2] = -pin[i] * (pocket + ripple);
+        const wind =
+          (Math.sin(lx * 1.8 + wp * 0.9) * 0.55 + Math.sin(ly * 1.6 + wp * 1.3) * 0.45) *
+          windScale *
+          0.75;
+        let disp = wind;
+        if (hasImpact) {
+          const dist = Math.hypot(worldX - ix, worldY - iy);
+          const pocket = Math.exp(-dist * dist * 1.6) * 0.26 * sStrength;
+          const ripple =
+            Math.sin(dist * 6.0 - phase) *
+            Math.exp(-dist * 0.8) *
+            0.09 *
+            amp *
+            (0.3 + 0.7 * sStrength);
+          disp += pocket + ripple;
+        }
+        arr[i * 3 + 2] = -pin[i] * disp;
       }
       posAttr.needsUpdate = true;
-      sideNegBuf.geometry.computeVertexNormals();
+      if (hasImpact) sideNegBuf.geometry.computeVertexNormals();
     }
 
     // 4. Deform Positive-Z Side Net (local +X -> +X, local +Y -> +Y, local +Z -> +Z)
@@ -1260,75 +1290,152 @@ const GoalStructure: React.FC<{
         const ly = base[i * 3 + 1];
         const worldX = xMid + lx;
         const worldY = h * 0.5 + ly;
-        const dist = Math.hypot(worldX - ix, worldY - iy);
-        const pocket = Math.exp(-dist * dist * 1.6) * 0.24 * sStrength;
-        const ripple =
-          Math.sin(dist * 6.0 - phase) *
-          Math.exp(-dist * 0.8) *
-          0.085 *
-          amp *
-          (0.3 + 0.7 * sStrength);
-        arr[i * 3 + 2] = pin[i] * (pocket + ripple);
+        const wind =
+          (Math.sin(lx * 1.8 + wp * 0.9 + 0.7) * 0.55 +
+            Math.sin(ly * 1.6 + wp * 1.3 + 0.4) * 0.45) *
+          windScale *
+          0.75;
+        let disp = wind;
+        if (hasImpact) {
+          const dist = Math.hypot(worldX - ix, worldY - iy);
+          const pocket = Math.exp(-dist * dist * 1.6) * 0.26 * sStrength;
+          const ripple =
+            Math.sin(dist * 6.0 - phase) *
+            Math.exp(-dist * 0.8) *
+            0.09 *
+            amp *
+            (0.3 + 0.7 * sStrength);
+          disp += pocket + ripple;
+        }
+        arr[i * 3 + 2] = pin[i] * disp;
       }
       posAttr.needsUpdate = true;
-      sidePosBuf.geometry.computeVertexNormals();
+      if (hasImpact) sidePosBuf.geometry.computeVertexNormals();
     }
   });
 
   return (
     <group name={side === 1 ? 'goal_right' : 'goal_left'}>
-      {/* Left & Right Goalposts */}
+      {/* Left & Right Goalposts (Glossy White Enamel with Clearcoat) */}
       <mesh position={[xLine, h * 0.5, -hw]} castShadow receiveShadow>
-        <cylinderGeometry args={[postRadius, postRadius, h, 18]} />
-        <meshStandardMaterial color="#f1f5f9" metalness={0.45} roughness={0.22} />
+        <cylinderGeometry args={[postRadius, postRadius, h, 20]} />
+        <meshPhysicalMaterial
+          color="#f8fafc"
+          metalness={0.34}
+          roughness={0.2}
+          clearcoat={0.72}
+          clearcoatRoughness={0.14}
+        />
       </mesh>
       <mesh position={[xLine, h * 0.5, hw]} castShadow receiveShadow>
-        <cylinderGeometry args={[postRadius, postRadius, h, 18]} />
-        <meshStandardMaterial color="#f1f5f9" metalness={0.45} roughness={0.22} />
+        <cylinderGeometry args={[postRadius, postRadius, h, 20]} />
+        <meshPhysicalMaterial
+          color="#f8fafc"
+          metalness={0.34}
+          roughness={0.2}
+          clearcoat={0.72}
+          clearcoatRoughness={0.14}
+        />
       </mesh>
+
+      {/* Crisp Goalpost Ground-Socket Base Sleeves & Turf Collar Plates */}
+      {([-hw, hw] as const).map((zPos) => (
+        <group key={`sleeve_${zPos}`} position={[xLine, 0, zPos]}>
+          {/* Ground Anchor Collar Plate */}
+          <mesh position={[0, 0.008, 0]} receiveShadow>
+            <cylinderGeometry args={[postRadius + 0.055, postRadius + 0.072, 0.016, 20]} />
+            <meshStandardMaterial color="#1e293b" metalness={0.62} roughness={0.38} />
+          </mesh>
+          {/* Protective Rubber/Anodized Base Sleeve */}
+          <mesh position={[0, 0.06, 0]} castShadow receiveShadow>
+            <cylinderGeometry args={[postRadius + 0.012, postRadius + 0.018, 0.11, 20]} />
+            <meshStandardMaterial color="#0f172a" metalness={0.28} roughness={0.52} />
+          </mesh>
+          {/* Machined Brushed Trim Ring */}
+          <mesh position={[0, 0.118, 0]}>
+            <cylinderGeometry args={[postRadius + 0.013, postRadius + 0.013, 0.01, 20]} />
+            <meshStandardMaterial color="#94a3b8" metalness={0.82} roughness={0.2} />
+          </mesh>
+        </group>
+      ))}
 
       {/* Crossbar */}
       <mesh position={[xLine, h, 0]} rotation={[Math.PI * 0.5, 0, 0]} castShadow receiveShadow>
-        <cylinderGeometry args={[postRadius, postRadius, hw * 2, 18]} />
-        <meshStandardMaterial color="#f1f5f9" metalness={0.45} roughness={0.22} />
+        <cylinderGeometry args={[postRadius, postRadius, hw * 2, 20]} />
+        <meshPhysicalMaterial
+          color="#f8fafc"
+          metalness={0.34}
+          roughness={0.2}
+          clearcoat={0.72}
+          clearcoatRoughness={0.14}
+        />
       </mesh>
 
       {/* Seamless Corner Caps */}
       <mesh position={[xLine, h, -hw]} castShadow>
-        <sphereGeometry args={[postRadius, 14, 14]} />
-        <meshStandardMaterial color="#f1f5f9" metalness={0.45} roughness={0.22} />
+        <sphereGeometry args={[postRadius, 16, 16]} />
+        <meshPhysicalMaterial
+          color="#f8fafc"
+          metalness={0.34}
+          roughness={0.2}
+          clearcoat={0.72}
+          clearcoatRoughness={0.14}
+        />
       </mesh>
       <mesh position={[xLine, h, hw]} castShadow>
-        <sphereGeometry args={[postRadius, 14, 14]} />
-        <meshStandardMaterial color="#f1f5f9" metalness={0.45} roughness={0.22} />
+        <sphereGeometry args={[postRadius, 16, 16]} />
+        <meshPhysicalMaterial
+          color="#f8fafc"
+          metalness={0.34}
+          roughness={0.2}
+          clearcoat={0.72}
+          clearcoatRoughness={0.14}
+        />
       </mesh>
 
-      {/* Rear Net Ground Frame */}
+      {/* Rear Net Ground Frame & Metallic Brushed Stanchions */}
       <mesh position={[xBack, 0.03, 0]} rotation={[Math.PI * 0.5, 0, 0]} receiveShadow>
-        <cylinderGeometry args={[0.03, 0.03, hw * 2, 12]} />
-        <meshStandardMaterial color="#cbd5e1" metalness={0.4} roughness={0.35} />
+        <cylinderGeometry args={[0.03, 0.03, hw * 2, 14]} />
+        <meshStandardMaterial color="#cbd5e1" metalness={0.78} roughness={0.2} />
       </mesh>
       {([-hw, hw] as const).map((zPos) => (
         <group key={zPos}>
           <mesh position={[xMid, 0.03, zPos]} rotation={[0, 0, Math.PI * 0.5]}>
-            <cylinderGeometry args={[0.028, 0.028, depth, 10]} />
-            <meshStandardMaterial color="#cbd5e1" metalness={0.4} roughness={0.35} />
+            <cylinderGeometry args={[0.028, 0.028, depth, 12]} />
+            <meshStandardMaterial color="#cbd5e1" metalness={0.78} roughness={0.2} />
           </mesh>
           <mesh
             position={[xMid, h - 0.06, zPos]}
             rotation={[0, 0, Math.PI * 0.5 + dirToBack * 0.05]}
           >
-            <cylinderGeometry args={[0.028, 0.028, depth, 10]} />
-            <meshStandardMaterial color="#cbd5e1" metalness={0.4} roughness={0.35} />
+            <cylinderGeometry args={[0.028, 0.028, depth, 12]} />
+            <meshStandardMaterial color="#d8e1ec" metalness={0.82} roughness={0.18} />
           </mesh>
           <mesh position={[xBack, (h - 0.12) * 0.5, zPos]}>
-            <cylinderGeometry args={[0.028, 0.028, h - 0.12, 10]} />
-            <meshStandardMaterial color="#cbd5e1" metalness={0.4} roughness={0.35} />
+            <cylinderGeometry args={[0.028, 0.028, h - 0.12, 12]} />
+            <meshStandardMaterial color="#d8e1ec" metalness={0.82} roughness={0.18} />
+          </mesh>
+          {/* Rear Stanchion Corner Joint Collar */}
+          <mesh position={[xBack, h - 0.11, zPos]}>
+            <sphereGeometry args={[0.04, 10, 10]} />
+            <meshStandardMaterial color="#64748b" metalness={0.85} roughness={0.22} />
+          </mesh>
+          {/* Diagonal Net-Tensioning Guy Cable & Turf Anchor Peg */}
+          <mesh
+            position={[tensionCableGeo.mid.x, tensionCableGeo.mid.y, zPos]}
+            quaternion={tensionCableGeo.quat}
+          >
+            <cylinderGeometry args={[0.0045, 0.0045, tensionCableGeo.len, 6]} />
+            <meshStandardMaterial color="#94a3b8" metalness={0.86} roughness={0.24} />
+          </mesh>
+          <mesh position={[xBack + side * 0.85, 0.03, zPos]}>
+            <cylinderGeometry args={[0.022, 0.028, 0.06, 8]} />
+            <meshStandardMaterial color="#1e293b" metalness={0.6} roughness={0.42} />
           </mesh>
         </group>
       ))}
 
-      {/* Deformable Subdivided Back Net (24x12) */}
+      {/* Deformable Subdivided Back Net (32x16) */}
       <mesh
         geometry={backBuf.geometry}
         position={[xBack, h * 0.5, 0]}
@@ -1337,15 +1444,16 @@ const GoalStructure: React.FC<{
         <meshStandardMaterial
           map={netTexture}
           transparent
-          opacity={0.8}
-          alphaTest={0.08}
+          opacity={0.86}
+          alphaTest={0.06}
           side={THREE.DoubleSide}
           depthWrite={false}
-          roughness={0.68}
+          roughness={0.56}
+          metalness={0.08}
         />
       </mesh>
 
-      {/* Deformable Subdivided Top Roof Net (12x12) */}
+      {/* Deformable Subdivided Top Roof Net (16x16) */}
       <mesh
         geometry={topBuf.geometry}
         position={[xMid, h - 0.04, 0]}
@@ -1354,35 +1462,38 @@ const GoalStructure: React.FC<{
         <meshStandardMaterial
           map={netTexture}
           transparent
-          opacity={0.74}
-          alphaTest={0.08}
+          opacity={0.8}
+          alphaTest={0.06}
           side={THREE.DoubleSide}
           depthWrite={false}
-          roughness={0.68}
+          roughness={0.56}
+          metalness={0.08}
         />
       </mesh>
 
-      {/* Deformable Subdivided Side Nets (12x12) */}
+      {/* Deformable Subdivided Side Nets (16x14) */}
       <mesh geometry={sideNegBuf.geometry} position={[xMid, h * 0.5, -hw]}>
         <meshStandardMaterial
           map={netTexture}
           transparent
-          opacity={0.74}
-          alphaTest={0.08}
+          opacity={0.8}
+          alphaTest={0.06}
           side={THREE.DoubleSide}
           depthWrite={false}
-          roughness={0.68}
+          roughness={0.56}
+          metalness={0.08}
         />
       </mesh>
       <mesh geometry={sidePosBuf.geometry} position={[xMid, h * 0.5, hw]}>
         <meshStandardMaterial
           map={netTexture}
           transparent
-          opacity={0.74}
-          alphaTest={0.08}
+          opacity={0.8}
+          alphaTest={0.06}
           side={THREE.DoubleSide}
           depthWrite={false}
-          roughness={0.68}
+          roughness={0.56}
+          metalness={0.08}
         />
       </mesh>
     </group>
@@ -2017,25 +2128,74 @@ const StadiumAtmosphereParticles: React.FC<{
     mistGeo.setDrawRange(0, activeMistCount);
   }, [mistGeo, activeMistCount]);
 
-  const rainSeeds = useMemo(() => {
-    const rng = seededRandom(55109);
-    const list: Array<{ ox: number; oy: number; oz: number; speed: number; len: number }> = [];
-    for (let i = 0; i < RAIN_STREAK_COUNT; i++) {
+  // Low-lying pitch-hugging mist bank wisps drifting across the penalty box
+  const lowMistSeeds = useMemo(() => {
+    const rng = seededRandom(31907);
+    const list: Array<{
+      ox: number;
+      oy: number;
+      oz: number;
+      driftX: number;
+      driftZ: number;
+      phase: number;
+      speed: number;
+    }> = [];
+    for (let i = 0; i < LOW_MIST_COUNT; i++) {
       list.push({
-        ox: (rng() - 0.5) * 78,
-        oy: rng() * 26,
-        oz: (rng() - 0.5) * 66,
-        speed: 18 + rng() * 8,
-        len: 0.62 + rng() * 0.35,
+        ox: (rng() - 0.5) * 72,
+        oy: 0.22 + rng() * 1.45,
+        oz: (rng() - 0.5) * 52,
+        driftX: 0.35 + rng() * 0.55,
+        driftZ: (rng() - 0.5) * 0.38,
+        phase: rng() * Math.PI * 2,
+        speed: 0.28 + rng() * 0.42,
       });
     }
     return list;
   }, []);
 
+  const lowMistGeo = useMemo(() => {
+    const geo = new THREE.BufferGeometry();
+    const positions = new Float32Array(LOW_MIST_COUNT * 3);
+    for (let i = 0; i < LOW_MIST_COUNT; i++) {
+      positions[i * 3] = lowMistSeeds[i].ox;
+      positions[i * 3 + 1] = lowMistSeeds[i].oy;
+      positions[i * 3 + 2] = lowMistSeeds[i].oz;
+    }
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    return geo;
+  }, [lowMistSeeds]);
+
+  const rainSeeds = useMemo(() => {
+    const rng = seededRandom(55109);
+    const list: Array<{
+      ox: number;
+      oy: number;
+      oz: number;
+      speed: number;
+      len: number;
+      glint: number;
+    }> = [];
+    for (let i = 0; i < RAIN_STREAK_COUNT; i++) {
+      list.push({
+        ox: (rng() - 0.5) * 76,
+        oy: rng() * 26,
+        oz: (rng() - 0.5) * 64,
+        speed: 20 + rng() * 10,
+        len: 0.78 + rng() * 0.58,
+        glint: 0.55 + rng() * 0.45,
+      });
+    }
+    return list;
+  }, []);
+
+  // Vertex-colored rain streaks: dim trailing tail -> bright floodlight-lit leading head
   const rainGeo = useMemo(() => {
     const geo = new THREE.BufferGeometry();
     const positions = new Float32Array(RAIN_STREAK_COUNT * 2 * 3);
+    const colors = new Float32Array(RAIN_STREAK_COUNT * 2 * 3);
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     return geo;
   }, []);
 
@@ -2061,28 +2221,59 @@ const StadiumAtmosphereParticles: React.FC<{
     }
     mistPosAttr.needsUpdate = true;
 
+    const lowPosAttr = lowMistGeo.attributes.position as THREE.BufferAttribute;
+    const lowArr = lowPosAttr.array as Float32Array;
+    for (let i = 0; i < LOW_MIST_COUNT; i++) {
+      const lm = lowMistSeeds[i];
+      const wx = fx + ((((lm.ox + t * lm.driftX + 36) % 72) + 72) % 72 - 36);
+      const wz = fz + ((((lm.oz + t * lm.driftZ + 26) % 52) + 52) % 52 - 26);
+      const wy = Math.max(0.18, lm.oy + Math.sin(t * lm.speed + lm.phase) * 0.16);
+      lowArr[i * 3] = wx;
+      lowArr[i * 3 + 1] = wy;
+      lowArr[i * 3 + 2] = wz;
+    }
+    lowPosAttr.needsUpdate = true;
+
     if (isDrizzle) {
       const rainPosAttr = rainGeo.attributes.position as THREE.BufferAttribute;
+      const rainColAttr = rainGeo.attributes.color as THREE.BufferAttribute;
       const rainArr = rainPosAttr.array as Float32Array;
-      const windX = -0.18;
-      const windZ = 0.07;
+      const colArr = rainColAttr.array as Float32Array;
+      const windX = -0.22 + Math.sin(t * 0.45) * 0.04;
+      const windZ = 0.09;
 
       for (let i = 0; i < RAIN_STREAK_COUNT; i++) {
         const r = rainSeeds[i];
         const fallDist = t * r.speed;
         const yTop = (((r.oy - fallDist) % 26) + 26) % 26;
-        const xTop = fx + ((((r.ox + fallDist * windX + 39) % 78) + 78) % 78 - 39);
-        const zTop = fz + ((((r.oz + fallDist * windZ + 33) % 66) + 66) % 66 - 33);
+        const xTop = fx + ((((r.ox + fallDist * windX + 38) % 76) + 76) % 76 - 38);
+        const zTop = fz + ((((r.oz + fallDist * windZ + 32) % 64) + 64) % 64 - 32);
 
         const baseIdx = i * 6;
+        // Trailing tail (upper) -> Leading head (lower)
         rainArr[baseIdx] = xTop;
         rainArr[baseIdx + 1] = yTop;
         rainArr[baseIdx + 2] = zTop;
         rainArr[baseIdx + 3] = xTop + windX * r.len;
         rainArr[baseIdx + 4] = yTop - r.len;
         rainArr[baseIdx + 5] = zTop + windZ * r.len;
+
+        // Subtle floodlight scatter: streaks catch brighter cool-white sheen higher & toward pitch corners
+        const elevBoost = 0.65 + (yTop / 26) * 0.65;
+        const shimmer = (0.78 + 0.22 * Math.sin(t * 6.5 + i * 1.37)) * r.glint * elevBoost;
+
+        // Faint motion-blurred tail
+        colArr[baseIdx] = 0.14 * shimmer;
+        colArr[baseIdx + 1] = 0.2 * shimmer;
+        colArr[baseIdx + 2] = 0.28 * shimmer;
+
+        // Bright floodlight-lit droplet head
+        colArr[baseIdx + 3] = 0.84 * shimmer;
+        colArr[baseIdx + 4] = 0.94 * shimmer;
+        colArr[baseIdx + 5] = 1.0 * shimmer;
       }
       rainPosAttr.needsUpdate = true;
+      rainColAttr.needsUpdate = true;
     }
   });
 
@@ -2101,12 +2292,26 @@ const StadiumAtmosphereParticles: React.FC<{
         />
       </points>
 
+      {/* Subtle Low-Lying Pitch Mist Drift */}
+      <points geometry={lowMistGeo} frustumCulled={false}>
+        <pointsMaterial
+          map={mistSprite}
+          color={isMist ? '#d8ebff' : isDrizzle ? '#cfe4ff' : '#b7d2f2'}
+          size={isMist ? 3.8 : isDrizzle ? 2.8 : 2.1}
+          sizeAttenuation
+          transparent
+          opacity={isMist ? 0.16 : isDrizzle ? 0.085 : 0.04}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
+        />
+      </points>
+
       {isDrizzle && (
         <lineSegments geometry={rainGeo} frustumCulled={false}>
           <lineBasicMaterial
-            color="#c2e0ff"
+            vertexColors
             transparent
-            opacity={0.34}
+            opacity={0.44}
             blending={THREE.AdditiveBlending}
             depthWrite={false}
           />
@@ -2116,6 +2321,103 @@ const StadiumAtmosphereParticles: React.FC<{
   );
 });
 StadiumAtmosphereParticles.displayName = 'StadiumAtmosphereParticles';
+
+const BREATH_PUFF_COUNT = 24;
+
+/**
+ * Subtle translucent breath vapor puffs rising from players' mouths on cold night matches.
+ */
+const PlayerBreathPuffs: React.FC<{
+  actors: ActorConfig[];
+  playbackRef?: MutableRefObject<PlaybackRefState>;
+  weather: WeatherCondition;
+}> = React.memo(({ actors, playbackRef, weather }) => {
+  const mistSprite = useMemo(() => createSoftGlowSpriteTexture(), []);
+  const activeCount = Math.min(actors.length, BREATH_PUFF_COUNT);
+
+  const puffGeo = useMemo(() => {
+    const geo = new THREE.BufferGeometry();
+    const positions = new Float32Array(BREATH_PUFF_COUNT * 3);
+    const colors = new Float32Array(BREATH_PUFF_COUNT * 3);
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setDrawRange(0, activeCount);
+    return geo;
+  }, [activeCount]);
+
+  useEffect(() => {
+    return () => {
+      puffGeo.dispose();
+    };
+  }, [puffGeo]);
+
+  useFrame(({ clock }) => {
+    const pbTime = playbackRef?.current.timeSec ?? 0;
+    const wallTime = clock.getElapsedTime();
+    const posAttr = puffGeo.attributes.position as THREE.BufferAttribute;
+    const colAttr = puffGeo.attributes.color as THREE.BufferAttribute;
+    const posArr = posAttr.array as Float32Array;
+    const colArr = colAttr.array as Float32Array;
+
+    const cycleSec = 3.4;
+    const exhaleWindow = 1.35;
+    const weatherGain = weather === 'mist' ? 1.0 : weather === 'drizzle' ? 0.78 : 0.62;
+
+    for (let i = 0; i < activeCount; i++) {
+      const actor = actors[i];
+      const phaseOffset = i * 0.71;
+      const localPhase = ((wallTime + phaseOffset) % cycleSec) / exhaleWindow;
+
+      if (localPhase > 1.0) {
+        posArr[i * 3] = 0;
+        posArr[i * 3 + 1] = -20;
+        posArr[i * 3 + 2] = 0;
+        colArr[i * 3] = 0;
+        colArr[i * 3 + 1] = 0;
+        colArr[i * 3 + 2] = 0;
+        continue;
+      }
+
+      const pose = evaluateActorPose(actor, pbTime);
+      const head = getBodyLandmarkWorldPos(pose, 'head');
+      const fx = Math.cos(pose.yaw);
+      const fz = Math.sin(pose.yaw);
+
+      const drift = localPhase * 0.34;
+      const rise = localPhase * 0.24;
+      const fade = Math.sin(localPhase * Math.PI) * weatherGain;
+
+      posArr[i * 3] = head[0] + fx * (0.14 + drift);
+      posArr[i * 3 + 1] = head[1] - 0.04 + rise;
+      posArr[i * 3 + 2] = head[2] + fz * (0.14 + drift);
+
+      colArr[i * 3] = 0.8 * fade;
+      colArr[i * 3 + 1] = 0.89 * fade;
+      colArr[i * 3 + 2] = 1.0 * fade;
+    }
+
+    posAttr.needsUpdate = true;
+    colAttr.needsUpdate = true;
+  });
+
+  if (activeCount === 0) return null;
+
+  return (
+    <points geometry={puffGeo} frustumCulled={false}>
+      <pointsMaterial
+        map={mistSprite}
+        size={0.46}
+        sizeAttenuation
+        vertexColors
+        transparent
+        opacity={weather === 'mist' ? 0.16 : weather === 'drizzle' ? 0.12 : 0.09}
+        blending={THREE.AdditiveBlending}
+        depthWrite={false}
+      />
+    </points>
+  );
+});
+PlayerBreathPuffs.displayName = 'PlayerBreathPuffs';
 
 // ============================================================================
 // Waving Supporter Flags, Hanging Tier Banners, Stewards, Photographers & LED
@@ -3604,12 +3906,14 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
         netTexture={netTexture}
         ballKeyframes={incident.ballKeyframes}
         playbackRef={playbackRef}
+        weather={weather}
       />
       <GoalStructure
         side={1}
         netTexture={netTexture}
         ballKeyframes={incident.ballKeyframes}
         playbackRef={playbackRef}
+        weather={weather}
       />
 
       {/* Segmented Cloth Corner Flags Waving Smoothly at All 4 Corners */}
@@ -3808,6 +4112,13 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
 
       {/* Atmospheric Mist / Drizzle Motes & Floodlight Rain Streaks */}
       <StadiumAtmosphereParticles weather={weather} focusCenter={incident.focusCenter} />
+
+      {/* Subtle Player Breath Vapor Puffs on Cold Night Matches */}
+      <PlayerBreathPuffs
+        actors={incident.actors}
+        playbackRef={playbackRef}
+        weather={weather}
+      />
 
       {/* 4 Corner Floodlight Pylons + Weather-Responsive Volumetric Haze Shafts */}
       {floodlightPositions.map((pos, idx) => (

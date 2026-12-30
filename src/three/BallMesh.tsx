@@ -4,7 +4,12 @@ import * as THREE from 'three';
 import { evaluateBallState } from '../engine/poseInterpolator';
 import { PlaybackRefState } from '../types/ui';
 import { BallKeyframe, PITCH } from '../types/var';
-import { createFootballTexture } from './textures';
+import {
+  createContactShadowTexture,
+  createFootballBumpTexture,
+  createFootballRoughnessTexture,
+  createFootballTexture,
+} from './textures';
 
 export interface BallMeshProps {
   ballKeyframes: BallKeyframe[];
@@ -66,7 +71,13 @@ export const BallMesh: React.FC<BallMeshProps> = ({
   showBylineTangent = false,
 }) => {
   const ballTexture = useMemo(() => createFootballTexture(), []);
+  const ballBumpTexture = useMemo(() => createFootballBumpTexture(), []);
+  const ballRoughnessTexture = useMemo(() => createFootballRoughnessTexture(), []);
+  const contactShadowTexture = useMemo(() => createContactShadowTexture(), []);
+
   const ballMeshRef = useRef<THREE.Mesh>(null);
+  const contactShadowRef = useRef<THREE.Mesh>(null);
+  const contactShadowMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const trailMeshRef = useRef<THREE.InstancedMesh>(null);
   const tangentGroupRef = useRef<THREE.Group>(null);
   const projCylinderRef = useRef<THREE.Mesh>(null);
@@ -74,6 +85,8 @@ export const BallMesh: React.FC<BallMeshProps> = ({
 
   // Pre-allocated scratch math objects (zero allocations inside useFrame)
   const spinAxisVec = useMemo(() => new THREE.Vector3(0, 0, 1), []);
+  const rollAxisVec = useMemo(() => new THREE.Vector3(0, 0, 1), []);
+  const velVec = useMemo(() => new THREE.Vector3(), []);
   const scratchNow = useMemo(() => new THREE.Vector3(), []);
   const scratchPrev = useMemo(() => new THREE.Vector3(), []);
   const scratchSegA = useMemo(() => new THREE.Vector3(), []);
@@ -106,15 +119,50 @@ export const BallMesh: React.FC<BallMeshProps> = ({
     const state = evaluateBallState(ballKeyframes, timeSec);
     const [bx, by, bz] = state.pos;
 
+    const dtCheck = Math.min(0.02, Math.max(0.001, timeSec));
+    sampleBallPosInto(ballKeyframes, timeSec, scratchNow);
+    sampleBallPosInto(ballKeyframes, Math.max(0, timeSec - dtCheck), scratchPrev);
+    velVec.subVectors(scratchNow, scratchPrev);
+    const distStep = velVec.length();
+    const speed = timeSec > 0.004 ? distStep / dtCheck : 0;
+
     if (ballMeshRef.current) {
       ballMeshRef.current.position.set(bx, by, bz);
+
+      // Blend velocity-derived rolling axis with keyframe spinAxis for crisp realistic spin
       spinAxisVec.set(state.spinAxis[0], state.spinAxis[1], state.spinAxis[2]);
       if (spinAxisVec.lengthSq() < 1e-6) {
         spinAxisVec.set(0, 0, 1);
       } else {
         spinAxisVec.normalize();
       }
-      ballMeshRef.current.quaternion.setFromAxisAngle(spinAxisVec, state.spinAngle);
+
+      const horizSpeed = Math.hypot(velVec.x, velVec.z) / dtCheck;
+      const heightAboveTurf = Math.max(0, by - PITCH.BALL_RADIUS);
+      if (horizSpeed > 0.25) {
+        rollAxisVec.set(velVec.z, 0, -velVec.x).normalize();
+        const rollWeight = heightAboveTurf < 0.08 ? 0.85 : 0.45;
+        spinAxisVec.lerp(rollAxisVec, rollWeight).normalize();
+      }
+
+      // Compute natural angular roll matching linear speed when grounded, or curved spin in flight
+      const naturalSpinRate = Math.min(34, horizSpeed / PITCH.BALL_RADIUS);
+      const effectiveAngle =
+        timeSec > 0.004 && horizSpeed > 0.25
+          ? state.spinAngle * 0.35 + naturalSpinRate * timeSec * 0.65
+          : state.spinAngle;
+
+      ballMeshRef.current.quaternion.setFromAxisAngle(spinAxisVec, effectiveAngle);
+    }
+
+    // Grounded soft contact shadow decal scaling and fading smoothly with ball height
+    if (contactShadowRef.current && contactShadowMatRef.current) {
+      const heightAboveTurf = Math.max(0, by - PITCH.BALL_RADIUS);
+      const shadowScale = 1.0 + Math.min(2.6, heightAboveTurf * 0.62);
+      const shadowAlpha = Math.max(0.06, 0.72 * Math.exp(-heightAboveTurf * 0.72));
+      contactShadowRef.current.position.set(bx, 0.007, bz);
+      contactShadowRef.current.scale.set(shadowScale, shadowScale, 1);
+      contactShadowMatRef.current.opacity = shadowAlpha;
     }
 
     if (showBylineTangent && tangentGroupRef.current) {
@@ -132,11 +180,6 @@ export const BallMesh: React.FC<BallMeshProps> = ({
     // Subtle aerodynamic motion-arc trail [timeSec - 0.34s .. timeSec] on high-velocity kicks
     const trail = trailMeshRef.current;
     if (trail) {
-      const dtCheck = Math.min(0.02, Math.max(0.001, timeSec));
-      sampleBallPosInto(ballKeyframes, timeSec, scratchNow);
-      sampleBallPosInto(ballKeyframes, Math.max(0, timeSec - dtCheck), scratchPrev);
-      const speed = timeSec > 0.004 ? scratchNow.distanceTo(scratchPrev) / dtCheck : 0;
-
       if (speed <= SPEED_THRESHOLD_MPS || timeSec <= 0.01) {
         trail.count = 0;
       } else {
@@ -196,13 +239,39 @@ export const BallMesh: React.FC<BallMeshProps> = ({
 
   return (
     <group name="match_ball_group">
-      {/* Match Football */}
+      {/* Match Football with High-Res PBR Maps & Clearcoat Sheen */}
       <mesh ref={ballMeshRef} castShadow receiveShadow>
-        <sphereGeometry args={[r, 32, 24]} />
-        <meshStandardMaterial
+        <sphereGeometry args={[r, 48, 36]} />
+        <meshPhysicalMaterial
           map={ballTexture}
-          roughness={0.34}
-          metalness={0.05}
+          bumpMap={ballBumpTexture}
+          bumpScale={0.008}
+          roughnessMap={ballRoughnessTexture}
+          roughness={1.0}
+          metalness={0.04}
+          clearcoat={0.55}
+          clearcoatRoughness={0.22}
+          reflectivity={0.65}
+        />
+      </mesh>
+
+      {/* Grounded Soft Contact Shadow Decal */}
+      <mesh
+        ref={contactShadowRef}
+        position={[0, 0.007, 0]}
+        rotation={[-Math.PI * 0.5, 0, 0]}
+        userData={ignoreTag}
+        renderOrder={1}
+      >
+        <planeGeometry args={[r * 3.1, r * 3.1]} />
+        <meshBasicMaterial
+          ref={contactShadowMatRef}
+          map={contactShadowTexture}
+          transparent
+          opacity={0.72}
+          depthWrite={false}
+          polygonOffset
+          polygonOffsetFactor={-1}
         />
       </mesh>
 

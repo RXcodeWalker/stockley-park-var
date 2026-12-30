@@ -16,12 +16,14 @@ const GRAVITY = 9.81;
 
 const DIVOT_PER_EVENT = 24;
 const BLADE_PER_EVENT = 28;
-const SPRAY_PER_EVENT = 34;
+const SPRAY_PER_EVENT = 46;
+const MIST_SPLASH_PER_EVENT = 14;
 const CHALK_PER_EVENT = 26;
 
 const DIVOT_POOL_SIZE = 144;
 const BLADE_POOL_SIZE = 168;
-const SPRAY_POOL_SIZE = 204;
+const SPRAY_POOL_SIZE = 276;
+const MIST_SPLASH_POOL_SIZE = 84;
 const CHALK_POOL_SIZE = 156;
 const RING_POOL_SIZE = 8;
 
@@ -50,6 +52,7 @@ interface PreparedFxEvent {
   intensity: number;
   particles: ParticleKinematics[];
   blades: ParticleKinematics[];
+  mistPuffs: ParticleKinematics[];
 }
 
 function seededRng(seed: number): () => number {
@@ -78,6 +81,33 @@ function buildFlyingBladesForEvent(seed: number, intensity: number): ParticleKin
       baseScaleX: 0.75 + rng() * 0.75,
       baseScaleY: 0.85 + rng() * 1.15,
       baseScaleZ: 1.0,
+    });
+  }
+  return list;
+}
+
+function buildMistPuffsForEvent(
+  seed: number,
+  intensity: number,
+  wetBoost: number
+): ParticleKinematics[] {
+  const rng = seededRng(seed ^ 0x9b3e17);
+  const scaleBoost = (0.75 + Math.min(1.6, intensity) * 0.32) * wetBoost;
+  const list: ParticleKinematics[] = [];
+
+  for (let i = 0; i < MIST_SPLASH_PER_EVENT; i++) {
+    const angle = (i / MIST_SPLASH_PER_EVENT) * Math.PI * 2 + (rng() - 0.5) * 0.75;
+    const horizSpeed = (0.9 + rng() * 2.2) * scaleBoost;
+    list.push({
+      vx: Math.cos(angle) * horizSpeed,
+      vz: Math.sin(angle) * horizSpeed,
+      v0: (0.65 + rng() * 1.15) * scaleBoost,
+      rotSpeedX: (rng() - 0.5) * 3,
+      rotSpeedY: (rng() - 0.5) * 3,
+      rotSpeedZ: (rng() - 0.5) * 3,
+      baseScaleX: 0.9 + rng() * 0.95,
+      baseScaleY: 0.7 + rng() * 0.65,
+      baseScaleZ: 0.9 + rng() * 0.95,
     });
   }
   return list;
@@ -119,17 +149,17 @@ function buildParticlesForEvent(
         baseScaleZ: 0.6 + rng() * 0.9,
       });
     } else if (fx === 'water_spray') {
-      const horizSpeed = (1.7 + rng() * 3.9) * scaleBoost;
+      const horizSpeed = (1.8 + rng() * 4.2) * scaleBoost;
       list.push({
         vx: Math.cos(angle) * horizSpeed,
         vz: Math.sin(angle) * horizSpeed,
-        v0: (1.7 + rng() * 2.7) * scaleBoost,
+        v0: (1.8 + rng() * 3.0) * scaleBoost,
         rotSpeedX: (rng() - 0.5) * 8,
         rotSpeedY: (rng() - 0.5) * 8,
         rotSpeedZ: (rng() - 0.5) * 8,
-        baseScaleX: 0.55 + rng() * 0.65,
-        baseScaleY: 1.45 + rng() * 1.45,
-        baseScaleZ: 0.55 + rng() * 0.65,
+        baseScaleX: 0.5 + rng() * 0.62,
+        baseScaleY: 1.55 + rng() * 1.65,
+        baseScaleZ: 0.5 + rng() * 0.62,
       });
     } else {
       // 'chalk_dust': billowing radial puff
@@ -161,6 +191,7 @@ export const TurfEffects3D: React.FC<TurfEffects3DProps> = ({
   const divotMeshRef = useRef<THREE.InstancedMesh>(null);
   const bladeMeshRef = useRef<THREE.InstancedMesh>(null);
   const sprayMeshRef = useRef<THREE.InstancedMesh>(null);
+  const mistSplashRef = useRef<THREE.InstancedMesh>(null);
   const chalkMeshRef = useRef<THREE.InstancedMesh>(null);
 
   const ringMeshRefs = useRef<Array<THREE.Mesh | null>>([]);
@@ -173,7 +204,7 @@ export const TurfEffects3D: React.FC<TurfEffects3DProps> = ({
   const weather = incident.weather ?? 'clear';
   const isDrizzle = weather === 'drizzle';
   const isMist = weather === 'mist';
-  const wetBoost = isDrizzle ? 1.24 : isMist ? 1.08 : 0.96;
+  const wetBoost = isDrizzle ? 1.32 : isMist ? 1.12 : 0.96;
 
   // Tapered flying grass blade ribbon geometry
   const bladeGeo = useMemo(() => {
@@ -227,6 +258,7 @@ export const TurfEffects3D: React.FC<TurfEffects3DProps> = ({
         intensity,
         particles: buildParticlesForEvent(ev.fx, seed, intensity, wetBoost),
         blades: ev.fx === 'turf_divot' ? buildFlyingBladesForEvent(seed, intensity) : [],
+        mistPuffs: ev.fx === 'water_spray' ? buildMistPuffsForEvent(seed, intensity, wetBoost) : [],
       });
     }
 
@@ -280,6 +312,7 @@ export const TurfEffects3D: React.FC<TurfEffects3DProps> = ({
 
   useEffect(() => {
     if (sprayMeshRef.current) sprayMeshRef.current.count = 0;
+    if (mistSplashRef.current) mistSplashRef.current.count = 0;
     if (chalkMeshRef.current) chalkMeshRef.current.count = 0;
   }, []);
 
@@ -289,12 +322,14 @@ export const TurfEffects3D: React.FC<TurfEffects3DProps> = ({
     let divotIdx = 0;
     let bladeIdx = 0;
     let sprayIdx = 0;
+    let mistIdx = 0;
     let chalkIdx = 0;
     let ringIdx = 0;
 
     const divotMesh = divotMeshRef.current;
     const bladeMesh = bladeMeshRef.current;
     const sprayMesh = sprayMeshRef.current;
+    const mistSplashMesh = mistSplashRef.current;
     const chalkMesh = chalkMeshRef.current;
 
     for (let e = 0; e < preparedEvents.length; e++) {
@@ -423,7 +458,7 @@ export const TurfEffects3D: React.FC<TurfEffects3DProps> = ({
             dummy.quaternion.identity();
           }
 
-          const stretch = Math.min(2.2, 0.75 + speed * 0.24);
+          const stretch = Math.min(2.35, 0.8 + speed * 0.26);
           dummy.position.set(x, y, z);
           dummy.scale.set(
             p.baseScaleX * fadeScale,
@@ -433,6 +468,28 @@ export const TurfEffects3D: React.FC<TurfEffects3DProps> = ({
           dummy.updateMatrix();
           sprayMesh.setMatrixAt(sprayIdx, dummy.matrix);
           sprayIdx++;
+        }
+
+        if (mistSplashMesh) {
+          const swell =
+            progress < 0.28
+              ? 0.55 + (progress / 0.28) * 1.15
+              : Math.max(0, 1.7 * (1 - (progress - 0.28) / 0.72));
+          const mistPuffs = ev.mistPuffs;
+          for (let i = 0; i < mistPuffs.length && mistIdx < MIST_SPLASH_POOL_SIZE; i++) {
+            const mp = mistPuffs[i];
+            const dragT = elapsed * (1 - elapsed * 0.42);
+            const rawY = Math.max(0.03, py * 0.4) + mp.v0 * elapsed - 0.5 * 1.8 * elapsed * elapsed;
+            const y = Math.max(0.025, rawY);
+            const x = px + mp.vx * dragT;
+            const z = pz + mp.vz * dragT;
+            dummy.position.set(x, y, z);
+            dummy.rotation.set(mp.rotSpeedX * elapsed, mp.rotSpeedY * elapsed, mp.rotSpeedZ * elapsed);
+            dummy.scale.set(mp.baseScaleX * swell, mp.baseScaleY * swell, mp.baseScaleZ * swell);
+            dummy.updateMatrix();
+            mistSplashMesh.setMatrixAt(mistIdx, dummy.matrix);
+            mistIdx++;
+          }
         }
         continue;
       }
@@ -480,6 +537,10 @@ export const TurfEffects3D: React.FC<TurfEffects3DProps> = ({
       sprayMesh.count = sprayIdx;
       if (sprayIdx > 0) sprayMesh.instanceMatrix.needsUpdate = true;
     }
+    if (mistSplashMesh) {
+      mistSplashMesh.count = mistIdx;
+      if (mistIdx > 0) mistSplashMesh.instanceMatrix.needsUpdate = true;
+    }
     if (chalkMesh) {
       chalkMesh.count = chalkIdx;
       if (chalkIdx > 0) chalkMesh.instanceMatrix.needsUpdate = true;
@@ -519,11 +580,27 @@ export const TurfEffects3D: React.FC<TurfEffects3DProps> = ({
         args={[undefined, undefined, SPRAY_POOL_SIZE]}
         frustumCulled={false}
       >
-        <icosahedronGeometry args={[0.016, 0]} />
+        <icosahedronGeometry args={[0.017, 0]} />
         <meshBasicMaterial
-          color={isDrizzle ? '#e6f6ff' : '#d8f1ff'}
+          color={isDrizzle ? '#eef9ff' : '#d8f1ff'}
           transparent
-          opacity={isDrizzle ? 0.84 : 0.68}
+          opacity={isDrizzle ? 0.9 : 0.72}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
+        />
+      </instancedMesh>
+
+      {/* Fine Wet-Turf Rooster-Tail Mist Splash Puffs */}
+      <instancedMesh
+        ref={mistSplashRef}
+        args={[undefined, undefined, MIST_SPLASH_POOL_SIZE]}
+        frustumCulled={false}
+      >
+        <icosahedronGeometry args={[0.068, 1]} />
+        <meshBasicMaterial
+          color={isDrizzle ? '#e0f2fe' : '#cdeaff'}
+          transparent
+          opacity={isDrizzle ? 0.24 : isMist ? 0.19 : 0.12}
           blending={THREE.AdditiveBlending}
           depthWrite={false}
         />

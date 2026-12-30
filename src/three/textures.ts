@@ -492,13 +492,81 @@ export function createPitchRoughnessTexture(): THREE.CanvasTexture {
 /**
  * Modern 32-panel match football texture with dark/neon aerodynamic seams and micro-grain.
  */
+function drawFootballPanelPath(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  sides: number,
+  rx: number,
+  ry: number,
+  rotOffset: number
+): void {
+  ctx.beginPath();
+  for (let s = 0; s < sides; s++) {
+    const a = (s / sides) * Math.PI * 2 + rotOffset;
+    const vx = cx + Math.cos(a) * rx;
+    const vy = cy + Math.sin(a) * ry;
+    if (s === 0) {
+      ctx.moveTo(vx, vy);
+    } else {
+      const prevA = ((s - 1) / sides) * Math.PI * 2 + rotOffset;
+      const midA = (prevA + a) * 0.5;
+      const ctrlR = 1.045;
+      const qx = cx + Math.cos(midA) * rx * ctrlR;
+      const qy = cy + Math.sin(midA) * ry * ctrlR;
+      ctx.quadraticCurveTo(qx, qy, vx, vy);
+    }
+  }
+  ctx.closePath();
+}
+
+interface FootballPanelCenter {
+  x: number;
+  y: number;
+  sides: number;
+  rx: number;
+  ry: number;
+  rot: number;
+  dark: boolean;
+  accent?: string;
+}
+
+function getFootballPanelCenters(W: number, H: number): FootballPanelCenter[] {
+  const centers: FootballPanelCenter[] = [];
+  const rows = 4;
+  for (let r = 0; r < rows; r++) {
+    const cols = r === 0 || r === 3 ? 6 : 8;
+    const cy = ((r + 0.5) / rows) * H;
+    for (let c = 0; c < cols; c++) {
+      const shift = r % 2 === 1 ? 0.5 : 0;
+      const cx = (((c + shift) / cols) * W) % W;
+      const isDark = (r + c) % 3 === 0 && (r === 1 || r === 2 ? c % 2 === 0 : true);
+      centers.push({
+        x: cx,
+        y: cy,
+        sides: isDark ? 5 : 6,
+        rx: (isDark ? 114 : 126) * (W / 2048),
+        ry: (isDark ? 92 : 102) * (H / 1024),
+        rot: -Math.PI * 0.5 + (r % 2 === 0 ? 0.08 : -0.08),
+        dark: isDark,
+        accent: (r + c) % 4 === 1 ? '#00d8f5' : (r + c) % 4 === 3 ? '#f43f5e' : undefined,
+      });
+    }
+  }
+  return centers;
+}
+
+/**
+ * High-resolution 2048x1024 modern match football texture with thermal-bonded
+ * aerodynamic panels, micro-dimple grain, tracking chevrons, and subtle match scuffs.
+ */
 export function createFootballTexture(): THREE.CanvasTexture {
-  const key = 'football_32panel_1024x512_v1';
+  const key = 'football_32panel_2048x1024_v2';
   const cached = textureCache.get(key);
   if (cached) return cached;
 
-  const W = 1024;
-  const H = 512;
+  const W = 2048;
+  const H = 1024;
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext('2d');
   if (!ctx) {
@@ -507,99 +575,279 @@ export function createFootballTexture(): THREE.CanvasTexture {
     return fallback;
   }
 
-  // Pearlescent base gradient
+  // Pearlescent match-ball base gradient
   const baseGrad = ctx.createLinearGradient(0, 0, 0, H);
-  baseGrad.addColorStop(0, '#f4f7fb');
+  baseGrad.addColorStop(0, '#e8eef6');
+  baseGrad.addColorStop(0.28, '#f8fafc');
   baseGrad.addColorStop(0.5, '#ffffff');
-  baseGrad.addColorStop(1, '#eef2f7');
+  baseGrad.addColorStop(0.72, '#f5f8fc');
+  baseGrad.addColorStop(1, '#e4ebf4');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, W, H);
 
-  // Subtle dimple / micro-grain dots
-  ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
-  for (let y = 4; y < H; y += 8) {
-    const offset = (y / 8) % 2 === 0 ? 0 : 4;
-    for (let x = offset; x < W; x += 8) {
-      ctx.fillRect(x, y, 2, 2);
+  // Subtle embossed micro-dimple pattern for close-up VAR frames
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.13)';
+  for (let y = 6; y < H; y += 12) {
+    const offset = ((y / 12) | 0) % 2 === 0 ? 0 : 6;
+    for (let x = offset; x < W; x += 12) {
+      ctx.fillRect(x, y, 3, 3);
     }
   }
 
-  // Geometric Voronoi-like 32-panel pentagon/hexagon seam grid across equirectangular UV
-  const centers: Array<{ x: number; y: number; dark: boolean; accent?: string }> = [];
-  const rows = 4;
-  for (let r = 0; r < rows; r++) {
-    const cols = r === 0 || r === 3 ? 6 : 8;
-    const cy = ((r + 0.5) / rows) * H;
-    for (let c = 0; c < cols; c++) {
-      const shift = r % 2 === 1 ? 0.5 : 0;
-      const cx = (((c + shift) / cols) * W) % W;
-      const isDark = (r + c) % 2 === 0 && (r === 1 || r === 2 ? c % 2 === 0 : true);
-      centers.push({
-        x: cx,
-        y: cy,
-        dark: isDark && (r + c) % 3 === 0,
-        accent: (r + c) % 4 === 1 ? '#00e5ff' : (r + c) % 4 === 3 ? '#ff2e4c' : undefined,
-      });
-    }
-  }
+  const centers = getFootballPanelCenters(W, H);
 
-  // Draw crisp geometric star/pentagon panels & seam outlines
+  // Draw thermal-bonded curved panels with soft edge shading
   for (let i = 0; i < centers.length; i++) {
     const p = centers[i];
-    const sides = p.dark ? 5 : 6;
-    const radius = p.dark ? 54 : 62;
 
     for (const wrapOffset of [-W, 0, W]) {
       const cx = p.x + wrapOffset;
-      if (cx < -100 || cx > W + 100) continue;
+      if (cx < -180 || cx > W + 180) continue;
 
-      ctx.beginPath();
-      for (let s = 0; s < sides; s++) {
-        const a = (s / sides) * Math.PI * 2 - Math.PI / 2;
-        const vx = cx + Math.cos(a) * radius * 1.12;
-        const vy = p.y + Math.sin(a) * radius * 0.88;
-        if (s === 0) ctx.moveTo(vx, vy);
-        else ctx.lineTo(vx, vy);
-      }
-      ctx.closePath();
+      drawFootballPanelPath(ctx, cx, p.y, p.sides, p.rx, p.ry, p.rot);
 
       if (p.dark) {
-        const panelGrad = ctx.createRadialGradient(cx, p.y, 4, cx, p.y, radius);
+        const panelGrad = ctx.createRadialGradient(
+          cx - p.rx * 0.2,
+          p.y - p.ry * 0.2,
+          8,
+          cx,
+          p.y,
+          p.rx * 1.1
+        );
         panelGrad.addColorStop(0, '#1e293b');
-        panelGrad.addColorStop(1, '#0b1220');
+        panelGrad.addColorStop(0.65, '#0f172a');
+        panelGrad.addColorStop(1, '#070d18');
         ctx.fillStyle = panelGrad;
         ctx.fill();
-      } else if (p.accent) {
-        ctx.strokeStyle = p.accent;
-        ctx.lineWidth = 4;
+
+        // Subtle inner glossy graphic pinstripe
+        drawFootballPanelPath(ctx, cx, p.y, p.sides, p.rx * 0.78, p.ry * 0.78, p.rot);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+        ctx.lineWidth = 3.5;
         ctx.stroke();
+      } else {
+        // Light pearlescent panel bevel sheen
+        const lightGrad = ctx.createRadialGradient(
+          cx - p.rx * 0.15,
+          p.y - p.ry * 0.2,
+          12,
+          cx,
+          p.y,
+          p.rx * 1.12
+        );
+        lightGrad.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
+        lightGrad.addColorStop(0.75, 'rgba(236, 242, 249, 0.45)');
+        lightGrad.addColorStop(1, 'rgba(203, 213, 225, 0.35)');
+        ctx.fillStyle = lightGrad;
+        ctx.fill();
+
+        if (p.accent) {
+          drawFootballPanelPath(ctx, cx, p.y, p.sides, p.rx * 0.86, p.ry * 0.86, p.rot);
+          ctx.strokeStyle = p.accent;
+          ctx.lineWidth = 6.5;
+          ctx.stroke();
+        }
       }
 
-      // Thermal bonded dark panel seam
-      ctx.strokeStyle = '#1e293b';
-      ctx.lineWidth = 3.5;
+      // Outer bevel groove shadow + dark bonded seam
+      drawFootballPanelPath(ctx, cx, p.y, p.sides, p.rx, p.ry, p.rot);
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.26)';
+      ctx.lineWidth = 11;
+      ctx.stroke();
+
+      ctx.strokeStyle = '#182235';
+      ctx.lineWidth = 5.5;
       ctx.stroke();
     }
   }
 
-  // High-visibility match ball velocity chevrons around equator
+  // Sweeping modern aerodynamic swoosh bands around equator for crisp spin readability
   for (let i = 0; i < 6; i++) {
-    const cx = (i / 6) * W + 85;
-    ctx.strokeStyle = i % 2 === 0 ? '#00e5ff' : '#ff2e4c';
-    ctx.lineWidth = 6;
+    const cx = (i / 6) * W + 168;
+    const isCyan = i % 2 === 0;
+    const color = isCyan ? '#00d8f5' : '#f43f5e';
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 12;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(cx - 28, H * 0.44);
+    ctx.moveTo(cx - 58, H * 0.435);
     ctx.lineTo(cx, H * 0.5);
-    ctx.lineTo(cx - 28, H * 0.56);
+    ctx.lineTo(cx - 58, H * 0.565);
     ctx.stroke();
+
+    // Secondary crisp navy trim echo
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(cx - 84, H * 0.455);
+    ctx.lineTo(cx - 38, H * 0.5);
+    ctx.lineTo(cx - 84, H * 0.545);
+    ctx.stroke();
+  }
+
+  // Subtle match-worn dirt & grass-scuff patches for broadcast realism
+  for (let i = 0; i < 48; i++) {
+    const sx = fastHash2d(i * 19 + 7, 31) * W;
+    const sy = (0.14 + fastHash2d(i * 37 + 13, 59) * 0.72) * H;
+    const sr = 18 + fastHash2d(i * 11 + 5, 83) * 44;
+    const isGrass = i % 3 === 0;
+    const scuffGrad = ctx.createRadialGradient(sx, sy, 2, sx, sy, sr);
+    if (isGrass) {
+      scuffGrad.addColorStop(0, 'rgba(65, 92, 46, 0.14)');
+      scuffGrad.addColorStop(1, 'rgba(65, 92, 46, 0)');
+    } else {
+      scuffGrad.addColorStop(0, 'rgba(72, 58, 44, 0.12)');
+      scuffGrad.addColorStop(1, 'rgba(72, 58, 44, 0)');
+    }
+    ctx.fillStyle = scuffGrad;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, sr * 1.4, sr * 0.7, fastHash2d(i, 97) * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   // Polar caps
   ctx.fillStyle = '#0f172a';
-  ctx.fillRect(0, 0, W, 24);
-  ctx.fillRect(0, H - 24, W, 24);
+  ctx.fillRect(0, 0, W, 42);
+  ctx.fillRect(0, H - 42, W, 42);
 
   const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Matching 2048x1024 bump map for the match football with embossed thermal-bonded
+ * panel seams and tactile micro-dimple grip texture.
+ */
+export function createFootballBumpTexture(): THREE.CanvasTexture {
+  const key = 'football_bump_2048x1024_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 2048;
+  const H = 1024;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  // Neutral raised panel height
+  ctx.fillStyle = '#c8c8c8';
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle dimple grip relief
+  ctx.fillStyle = '#9c9c9c';
+  for (let y = 6; y < H; y += 12) {
+    const offset = ((y / 12) | 0) % 2 === 0 ? 0 : 6;
+    for (let x = offset; x < W; x += 12) {
+      ctx.fillRect(x, y, 4, 4);
+    }
+  }
+
+  const centers = getFootballPanelCenters(W, H);
+  for (let i = 0; i < centers.length; i++) {
+    const p = centers[i];
+    for (const wrapOffset of [-W, 0, W]) {
+      const cx = p.x + wrapOffset;
+      if (cx < -180 || cx > W + 180) continue;
+
+      drawFootballPanelPath(ctx, cx, p.y, p.sides, p.rx, p.ry, p.rot);
+      // Soft beveled depression around panel border
+      ctx.strokeStyle = '#6c6c6c';
+      ctx.lineWidth = 14;
+      ctx.stroke();
+      // Deep crisp thermal-bonded seam groove
+      ctx.strokeStyle = '#181818';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+
+      if (p.dark) {
+        drawFootballPanelPath(ctx, cx, p.y, p.sides, p.rx * 0.78, p.ry * 0.78, p.rot);
+        ctx.strokeStyle = '#909090';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Slight polar seam groove
+  ctx.fillStyle = '#383838';
+  ctx.fillRect(0, 39, W, 6);
+  ctx.fillRect(0, H - 45, W, 6);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Matching 2048x1024 roughness map for the match football: glossy clearcoat panels,
+ * matte recessed seams, and subtly rougher scuff patches.
+ */
+export function createFootballRoughnessTexture(): THREE.CanvasTexture {
+  const key = 'football_roughness_2048x1024_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 2048;
+  const H = 1024;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  // Glossy synthetic polyurethane panel base (~0.26)
+  ctx.fillStyle = '#424242';
+  ctx.fillRect(0, 0, W, H);
+
+  const centers = getFootballPanelCenters(W, H);
+  for (let i = 0; i < centers.length; i++) {
+    const p = centers[i];
+    for (const wrapOffset of [-W, 0, W]) {
+      const cx = p.x + wrapOffset;
+      if (cx < -180 || cx > W + 180) continue;
+
+      drawFootballPanelPath(ctx, cx, p.y, p.sides, p.rx, p.ry, p.rot);
+      if (p.dark) {
+        // Dark graphic panels slightly satin (~0.32)
+        ctx.fillStyle = '#525252';
+        ctx.fill();
+      }
+      // Matte recessed thermal-bonded seams (~0.74)
+      ctx.strokeStyle = '#bcbcbc';
+      ctx.lineWidth = 10;
+      ctx.stroke();
+    }
+  }
+
+  // Matching scuff roughness patches (~0.56)
+  for (let i = 0; i < 48; i++) {
+    const sx = fastHash2d(i * 19 + 7, 31) * W;
+    const sy = (0.14 + fastHash2d(i * 37 + 13, 59) * 0.72) * H;
+    const sr = 18 + fastHash2d(i * 11 + 5, 83) * 44;
+    const grad = ctx.createRadialGradient(sx, sy, 2, sx, sy, sr);
+    grad.addColorStop(0, 'rgba(155, 155, 155, 0.55)');
+    grad.addColorStop(1, 'rgba(155, 155, 155, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, sr * 1.4, sr * 0.7, fastHash2d(i, 97) * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 8);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   textureCache.set(key, tex);
@@ -1273,14 +1521,15 @@ export function createTierBannerTexture(
 }
 
 /**
- * Repeatable diamond-mesh goal net texture with alpha transparency.
+ * High-resolution 512x512 repeatable diamond-mesh goal net texture with braided twine
+ * shading, knotted intersections, and crisp alpha transparency.
  */
 export function createGoalNetTexture(): THREE.CanvasTexture {
-  const key = 'goal_net_diamond_256_v1';
+  const key = 'goal_net_diamond_512_v2';
   const cached = textureCache.get(key);
   if (cached) return cached;
 
-  const S = 256;
+  const S = 512;
   const canvas = createCanvas(S, S);
   const ctx = canvas.getContext('2d');
   if (!ctx) {
@@ -1290,10 +1539,12 @@ export function createGoalNetTexture(): THREE.CanvasTexture {
   }
 
   ctx.clearRect(0, 0, S, S);
-  ctx.strokeStyle = 'rgba(241, 245, 249, 0.92)';
-  ctx.lineWidth = 4.5;
+  const step = 64;
 
-  const step = 32;
+  // Soft dark backing cord shadow for depth against bright pitch & floodlights
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.34)';
+  ctx.lineWidth = 10.5;
   for (let i = -S; i <= S * 2; i += step) {
     ctx.beginPath();
     ctx.moveTo(i, 0);
@@ -1306,10 +1557,60 @@ export function createGoalNetTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 4);
+  // Primary braided polypropylene twine body
+  ctx.strokeStyle = 'rgba(226, 232, 240, 0.94)';
+  ctx.lineWidth = 7.2;
+  for (let i = -S; i <= S * 2; i += step) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i + S, S);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(i, S);
+    ctx.lineTo(i + S, 0);
+    ctx.stroke();
+  }
+
+  // Subtle braided highlight twist along diagonal strands
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+  ctx.lineWidth = 2.8;
+  ctx.setLineDash([7, 5]);
+  for (let i = -S; i <= S * 2; i += step) {
+    ctx.beginPath();
+    ctx.moveTo(i, -1);
+    ctx.lineTo(i + S, S - 1);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(i, S - 1);
+    ctx.lineTo(i + S, -1);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // Knotted diamond intersections where cords cross
+  const halfStep = step * 0.5;
+  for (let y = 0; y <= S; y += halfStep) {
+    const isOffsetRow = (Math.round(y / halfStep) & 1) === 1;
+    const xStart = isOffsetRow ? halfStep : 0;
+    for (let x = xStart; x <= S; x += step) {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+      ctx.beginPath();
+      ctx.arc(x, y + 1, 6.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(248, 250, 252, 0.98)';
+      ctx.beginPath();
+      ctx.arc(x, y, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(10, 4);
+  tex.repeat.set(9, 3.6);
   textureCache.set(key, tex);
   return tex;
 }
