@@ -619,12 +619,12 @@ export function createJerseyTexture(
   number: number,
   isKeeper = false
 ): THREE.CanvasTexture {
-  const key = `jersey_${kit.primary}_${kit.secondary}_${kit.accent}_${kit.pattern}_${number}_${isKeeper ? 1 : 0}`;
+  const key = `jersey_${kit.primary}_${kit.secondary}_${kit.accent}_${kit.pattern}_${number}_${isKeeper ? 1 : 0}_v2`;
   const cached = textureCache.get(key);
   if (cached) return cached;
 
-  const W = 512;
-  const H = 512;
+  const W = 1024;
+  const H = 1024;
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext('2d');
   if (!ctx) {
@@ -633,8 +633,14 @@ export function createJerseyTexture(
     return fallback;
   }
 
-  // Base primary fabric
-  ctx.fillStyle = kit.primary;
+  const isLightBg = getRelativeLuminance(kit.primary) > 0.55;
+
+  // Base primary fabric with subtle vertical tonal drape gradient
+  const baseGrad = ctx.createLinearGradient(0, 0, 0, H);
+  baseGrad.addColorStop(0, kit.primary);
+  baseGrad.addColorStop(0.5, kit.primary);
+  baseGrad.addColorStop(1, kit.primary);
+  ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, W, H);
 
   // Pattern rendering
@@ -648,10 +654,10 @@ export function createJerseyTexture(
     // Solid back panel behind squad number for authentic Premier League legibility
     if (number > 0) {
       ctx.fillStyle = kit.primary;
-      ctx.fillRect(W * 0.75 - 78, 86, 156, 290);
+      ctx.fillRect(W * 0.75 - 156, 172, 312, 580);
       ctx.strokeStyle = kit.accent;
-      ctx.lineWidth = 4;
-      ctx.strokeRect(W * 0.75 - 78, 86, 156, 290);
+      ctx.lineWidth = 6;
+      ctx.strokeRect(W * 0.75 - 156, 172, 312, 580);
     }
   } else if (kit.pattern === 'hoops') {
     const hoopCount = 6;
@@ -662,115 +668,420 @@ export function createJerseyTexture(
     }
     if (number > 0) {
       ctx.fillStyle = kit.primary;
-      ctx.fillRect(W * 0.75 - 74, 96, 148, 260);
+      ctx.fillRect(W * 0.75 - 148, 192, 296, 520);
     }
   } else if (kit.pattern === 'sash') {
     ctx.save();
     ctx.fillStyle = kit.secondary;
-    // Front sash across u = 0.25 (x = 128)
+    // Front sash across u = 0.25 (x = 256)
     ctx.beginPath();
-    ctx.moveTo(45, 0);
-    ctx.lineTo(105, 0);
-    ctx.lineTo(220, H);
-    ctx.lineTo(160, H);
+    ctx.moveTo(90, 0);
+    ctx.lineTo(210, 0);
+    ctx.lineTo(440, H);
+    ctx.lineTo(320, H);
     ctx.closePath();
     ctx.fill();
-    // Back sash across u = 0.75 (x = 384)
+    // Back sash across u = 0.75 (x = 768)
     ctx.beginPath();
-    ctx.moveTo(300, 0);
-    ctx.lineTo(360, 0);
-    ctx.lineTo(475, H);
-    ctx.lineTo(415, H);
+    ctx.moveTo(600, 0);
+    ctx.lineTo(720, 0);
+    ctx.lineTo(950, H);
+    ctx.lineTo(830, H);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
   } else if (kit.pattern === 'sleeves') {
-    // Contrasting shoulder yoke & side mesh panels
+    // Contrasting shoulder yoke & breathable side mesh panels
     ctx.fillStyle = kit.secondary;
-    ctx.fillRect(0, 0, W, 62);
-    ctx.fillRect(0, 0, 26, H);
-    ctx.fillRect(W * 0.5 - 26, 0, 52, H);
-    ctx.fillRect(W - 26, 0, 26, H);
+    ctx.fillRect(0, 0, W, 124);
+    ctx.fillRect(0, 0, 52, H);
+    ctx.fillRect(W * 0.5 - 52, 0, 104, H);
+    ctx.fillRect(W - 52, 0, 52, H);
   }
 
-  // Subtle athletic side vents & mesh texture lines
-  ctx.fillStyle = 'rgba(0,0,0,0.08)';
-  for (let y = 0; y < H; y += 6) {
-    ctx.fillRect(0, y, W, 1);
+  // Subtle diagonal athletic jacquard micro-weave across entire shirt
+  ctx.fillStyle = isLightBg ? 'rgba(15, 23, 42, 0.045)' : 'rgba(0, 0, 0, 0.095)';
+  for (let y = 0; y < H; y += 8) {
+    ctx.fillRect(0, y, W, 2);
+  }
+  ctx.fillStyle = isLightBg ? 'rgba(255, 255, 255, 0.07)' : 'rgba(255, 255, 255, 0.035)';
+  for (let x = 0; x < W; x += 12) {
+    ctx.fillRect(x, 0, 2, H);
   }
 
-  // Collar trim at top (v = 1 -> canvasY = 0)
-  ctx.fillStyle = kit.accent;
-  ctx.fillRect(0, 0, W, 34);
-  ctx.fillStyle = kit.secondary;
-  ctx.fillRect(0, 34, W, 10);
-
-  // Subtle bottom waist hem trim
-  ctx.fillStyle = kit.accent;
-  ctx.fillRect(0, H - 14, W, 14);
-
-  // Front Chest Details (centered at x = 128)
-  const frontX = W * 0.25;
-  // Team crest on left chest (player's left = toward u=0.5 -> +X in canvas)
-  ctx.fillStyle = kit.accent;
-  ctx.beginPath();
-  ctx.arc(frontX + 36, 130, 18, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 3;
-  ctx.stroke();
-
-  // Official / Keeper chest badge or subtle front sponsor bar
-  if (number <= 0) {
-    // Match official chest pocket & badge
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(frontX - 42, 114, 34, 42);
-    ctx.strokeStyle = kit.accent;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(frontX - 42, 114, 34, 42);
-  } else {
-    // Subtle athletic sponsor stripe on chest
-    const chestTone = getRelativeLuminance(kit.primary) > 0.55 ? 'rgba(15,23,42,0.72)' : 'rgba(255,255,255,0.82)';
-    ctx.fillStyle = chestTone;
-    ctx.fillRect(frontX - 54, 210, 108, 22);
-    if (isKeeper) {
-      ctx.fillStyle = kit.accent;
-      ctx.fillRect(frontX - 40, 240, 80, 7);
+  // Breathable mesh micro-perforation side vents (u = 0/1 and u = 0.5)
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+  for (const panelX of [0, W * 0.5 - 38, W - 38]) {
+    for (let y = 160; y < H - 70; y += 16) {
+      const off = ((y / 16) % 2) * 6;
+      for (let dx = 6; dx < 36; dx += 12) {
+        ctx.fillRect(panelX + dx + (off % 6), y, 3, 4);
+      }
     }
   }
 
-  // Back Squad Number (centered at x = 384)
+  // Subtle match-worn sweat darkening (upper back spine, chest center, underarm sides)
+  const addSweatPatch = (cx: number, cy: number, rx: number, ry: number, alpha: number) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / rx);
+    const g = ctx.createRadialGradient(0, 0, rx * 0.08, 0, 0, rx);
+    g.addColorStop(0, `rgba(6, 10, 18, ${alpha})`);
+    g.addColorStop(0.55, `rgba(6, 10, 18, ${alpha * 0.45})`);
+    g.addColorStop(1, 'rgba(6, 10, 18, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+  const sweatAlpha = isLightBg ? 0.14 : 0.22;
+  addSweatPatch(W * 0.25, 390, 130, 180, sweatAlpha * 0.72); // Chest center
+  addSweatPatch(W * 0.75, 355, 165, 220, sweatAlpha); // Upper back spine
+  addSweatPatch(W * 0.5, 260, 88, 175, sweatAlpha * 0.85); // Left underarm
+  addSweatPatch(0, 260, 88, 175, sweatAlpha * 0.85); // Right underarm
+  addSweatPatch(W, 260, 88, 175, sweatAlpha * 0.85); // Right underarm wrap
+
+  // Stitched seams: side vertical flatlock seams & shoulder yoke seam
+  ctx.save();
+  ctx.strokeStyle = isLightBg ? 'rgba(15,23,42,0.2)' : 'rgba(255,255,255,0.16)';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([8, 6]);
+  for (const sx of [44, W * 0.5 - 44, W * 0.5 + 44, W - 44]) {
+    ctx.beginPath();
+    ctx.moveTo(sx, 118);
+    ctx.lineTo(sx, H - 30);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.moveTo(0, 118);
+  ctx.lineTo(W, 118);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(0, H - 40);
+  ctx.lineTo(W, H - 40);
+  ctx.stroke();
+  ctx.restore();
+
+  // Collar trim at top (v = 1 -> canvasY = 0)
+  ctx.fillStyle = kit.accent;
+  ctx.fillRect(0, 0, W, 68);
+  ctx.fillStyle = kit.secondary;
+  ctx.fillRect(0, 68, W, 18);
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  ctx.fillRect(0, 86, W, 6);
+
+  // Subtle bottom waist hem trim + fold shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.2)';
+  ctx.fillRect(0, H - 34, W, 6);
+  ctx.fillStyle = kit.accent;
+  ctx.fillRect(0, H - 28, W, 28);
+
+  // Front Chest Details (centered at x = 256)
+  const frontX = W * 0.25;
+
+  // Sculpted shield team crest on left chest (player's left = toward u=0.5 -> +X in canvas)
+  const crestX = frontX + 74;
+  const crestY = 262;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(crestX, crestY - 38);
+  ctx.lineTo(crestX + 32, crestY - 26);
+  ctx.lineTo(crestX + 28, crestY + 12);
+  ctx.quadraticCurveTo(crestX + 18, crestY + 34, crestX, crestY + 42);
+  ctx.quadraticCurveTo(crestX - 18, crestY + 34, crestX - 28, crestY + 12);
+  ctx.lineTo(crestX - 32, crestY - 26);
+  ctx.closePath();
+  ctx.fillStyle = kit.secondary;
+  ctx.fill();
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = kit.accent;
+  ctx.stroke();
+  // Inner shield chevron & gold star
+  ctx.fillStyle = kit.accent;
+  ctx.beginPath();
+  ctx.moveTo(crestX - 18, crestY - 12);
+  ctx.lineTo(crestX, crestY + 10);
+  ctx.lineTo(crestX + 18, crestY - 12);
+  ctx.lineTo(crestX + 18, crestY + 2);
+  ctx.lineTo(crestX, crestY + 22);
+  ctx.lineTo(crestX - 18, crestY + 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.arc(crestX, crestY - 14, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Subtle kit-maker geometric mark on right chest
+  const makerX = frontX - 74;
+  const makerY = 260;
+  ctx.save();
+  ctx.fillStyle = isLightBg ? 'rgba(15, 23, 42, 0.85)' : 'rgba(248, 250, 252, 0.9)';
+  ctx.beginPath();
+  ctx.moveTo(makerX - 24, makerY + 12);
+  ctx.lineTo(makerX - 8, makerY - 12);
+  ctx.lineTo(makerX + 6, makerY - 12);
+  ctx.lineTo(makerX - 10, makerY + 12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(makerX + 4, makerY + 12);
+  ctx.lineTo(makerX + 20, makerY - 12);
+  ctx.lineTo(makerX + 30, makerY - 12);
+  ctx.lineTo(makerX + 14, makerY + 12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Official / Keeper chest badge or crisp sponsor wordmark
+  if (number <= 0) {
+    // Match official chest pocket & embroidered referee badge
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(frontX - 84, 228, 68, 84);
+    ctx.strokeStyle = kit.accent;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(frontX - 84, 228, 68, 84);
+    ctx.fillStyle = kit.accent;
+    ctx.font = '800 18px "Consolas", "Roboto Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('VAR', frontX - 50, 270);
+  } else {
+    // Crisp broadcast-style sponsor mark on front chest
+    const chestTone = isLightBg ? 'rgba(15, 23, 42, 0.86)' : 'rgba(255, 255, 255, 0.92)';
+    const subTone = isLightBg ? 'rgba(15, 23, 42, 0.56)' : 'rgba(255, 255, 255, 0.65)';
+    ctx.save();
+    ctx.fillStyle = chestTone;
+    ctx.font = '900 54px "Inter", "Arial Narrow", "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(isKeeper ? 'GLOVEX' : 'APEX', frontX, 426);
+    ctx.fillStyle = subTone;
+    ctx.fillRect(frontX - 96, 464, 192, 6);
+    if (isKeeper) {
+      ctx.fillStyle = kit.accent;
+      ctx.fillRect(frontX - 78, 478, 156, 12);
+    }
+    ctx.restore();
+  }
+
+  // Subtle nape tab below back collar
+  const backX = W * 0.75;
+  ctx.fillStyle = kit.accent;
+  ctx.fillRect(backX - 38, 94, 76, 14);
+
+  // Back Squad Number (centered at x = 768)
   if (number > 0) {
-    const backX = W * 0.75;
-    const isLightBg = getRelativeLuminance(kit.primary) > 0.55;
-    const numColor =
-      isLightBg
-        ? '#0f172a'
-        : getRelativeLuminance(kit.accent) > 0.45
-          ? '#ffffff'
-          : '#f8fafc';
+    const numColor = isLightBg
+      ? '#0f172a'
+      : getRelativeLuminance(kit.accent) > 0.45
+        ? '#ffffff'
+        : '#f8fafc';
     const outlineColor = isLightBg ? '#ffffff' : '#090d16';
 
     ctx.save();
-    ctx.font = '900 185px "Arial Narrow", "Roboto Condensed", Impact, sans-serif';
+    // Subtle drop shadow for depth under stadium floodlights
+    ctx.font = '900 370px "Arial Narrow", "Roboto Condensed", Impact, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
-    ctx.lineWidth = 14;
+    ctx.lineWidth = 28;
+    ctx.strokeStyle = 'rgba(0,0,0,0.32)';
+    ctx.strokeText(String(number), backX + 4, 488);
+
     ctx.strokeStyle = outlineColor;
-    ctx.strokeText(String(number), backX, 240);
+    ctx.lineWidth = 24;
+    ctx.strokeText(String(number), backX, 480);
     ctx.fillStyle = numColor;
-    ctx.fillText(String(number), backX, 240);
+    ctx.fillText(String(number), backX, 480);
 
     // Subtle Premier League name bar above number
     ctx.fillStyle = numColor;
-    ctx.fillRect(backX - 56, 104, 112, 16);
+    ctx.fillRect(backX - 112, 206, 224, 30);
+    ctx.fillStyle = isLightBg ? 'rgba(255,255,255,0.55)' : 'rgba(15,23,42,0.45)';
+    ctx.fillRect(backX - 96, 217, 192, 8);
     ctx.restore();
   }
 
   const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Shared procedural 512x512 woven athletic polyester normal map for jersey close-ups.
+ */
+export function createJerseyNormalMap(): THREE.CanvasTexture {
+  const key = 'jersey_woven_normal_512_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 512;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      // Interlocking knit / pique micro-weave pattern
+      const wx = Math.sin(x * 1.15) * Math.cos((y + (x & 3)) * 1.15);
+      const rib = Math.sin(y * 0.78) * 0.25;
+      // Subtle stitched horizontal seam ridges near collar & waist hem
+      const seamH =
+        y < 46 || y > S - 22
+          ? Math.sin(y * 2.2) * 0.5
+          : Math.abs(y - 60) < 2 || Math.abs(y - (S - 20)) < 2
+            ? 0.9
+            : 0;
+      const seamV =
+        Math.abs(x - 22) < 2 || Math.abs(x - (S * 0.5 - 22)) < 2 || Math.abs(x - (S * 0.5 + 22)) < 2
+          ? 0.75
+          : 0;
+
+      const nx = wx * 0.28 + seamV * 0.45;
+      const ny = rib * 0.28 + seamH * 0.5;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+
+      const idx = (y * S + x) * 4;
+      data[idx] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round(((ny / len) * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round(((nz / len) * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Shared 512x512 jersey roughness map with subtle match-worn sweat sheen variation.
+ */
+export function createJerseyRoughnessMap(): THREE.CanvasTexture {
+  const key = 'jersey_roughness_512_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 512;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  // Base matte athletic polyester (~0.82 roughness)
+  ctx.fillStyle = 'rgb(209, 209, 209)';
+  ctx.fillRect(0, 0, S, S);
+
+  // Subtle weave roughness micro-contrast
+  ctx.fillStyle = 'rgba(235, 235, 235, 0.35)';
+  for (let y = 0; y < S; y += 4) {
+    ctx.fillRect(0, y, S, 1);
+  }
+
+  // Damp sweat zones catch tighter floodlight specular highlights
+  const paintWetSpot = (cx: number, cy: number, rx: number, ry: number, darkness: number) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / rx);
+    const g = ctx.createRadialGradient(0, 0, rx * 0.1, 0, 0, rx);
+    g.addColorStop(0, `rgba(115, 115, 115, ${darkness})`);
+    g.addColorStop(0.6, `rgba(145, 145, 145, ${darkness * 0.45})`);
+    g.addColorStop(1, 'rgba(209, 209, 209, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+
+  paintWetSpot(S * 0.25, 195, 68, 92, 0.65); // Chest center
+  paintWetSpot(S * 0.75, 180, 86, 112, 0.8); // Upper back spine
+  paintWetSpot(S * 0.5, 130, 44, 88, 0.7); // Left underarm
+  paintWetSpot(0, 130, 44, 88, 0.7); // Right underarm
+  paintWetSpot(S, 130, 44, 88, 0.7); // Right underarm wrap
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 4);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * High-grip dimpled latex goalkeeper glove texture (256x256).
+ */
+export function createGoalkeeperGloveTexture(
+  gloveColor: string,
+  accentColor: string
+): THREE.CanvasTexture {
+  const key = `gk_glove_${gloveColor}_${accentColor}_v1`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  ctx.fillStyle = gloveColor;
+  ctx.fillRect(0, 0, S, S);
+
+  // Embossed micro-hex / dot latex grip texture
+  const isLight = getRelativeLuminance(gloveColor) > 0.5;
+  ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.12)';
+  for (let y = 8; y < S; y += 12) {
+    const off = ((y / 12) % 2) * 6;
+    for (let x = 8; x < S; x += 12) {
+      ctx.beginPath();
+      ctx.arc(x + off, y, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Ergonomic palm flex creases
+  ctx.strokeStyle = isLight ? 'rgba(15, 23, 42, 0.25)' : 'rgba(0, 0, 0, 0.35)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(20, S * 0.42);
+  ctx.quadraticCurveTo(S * 0.5, S * 0.5, S - 20, S * 0.42);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(26, S * 0.68);
+  ctx.quadraticCurveTo(S * 0.5, S * 0.62, S - 26, S * 0.68);
+  ctx.stroke();
+
+  // Wrist strap & accent trim
+  ctx.fillStyle = accentColor;
+  ctx.fillRect(0, S - 36, S, 18);
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(10, 10, S - 20, S - 20);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 4);
   textureCache.set(key, tex);
   return tex;
 }
@@ -1452,11 +1763,11 @@ export function createShortsNumberTexture(
   accentColor: string,
   number: number
 ): THREE.CanvasTexture {
-  const key = `shorts_num_${shortsColor}_${accentColor}_${number}_v1`;
+  const key = `shorts_num_${shortsColor}_${accentColor}_${number}_v2`;
   const cached = textureCache.get(key);
   if (cached) return cached;
 
-  const S = 128;
+  const S = 256;
   const canvas = createCanvas(S, S);
   const ctx = canvas.getContext('2d');
   if (!ctx) {
@@ -1468,30 +1779,44 @@ export function createShortsNumberTexture(
   ctx.fillStyle = shortsColor;
   ctx.fillRect(0, 0, S, S);
 
-  // Subtle fabric texture
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.08)';
-  for (let y = 0; y < S; y += 6) {
-    ctx.fillRect(0, y, S, 1);
+  const isLight = getRelativeLuminance(shortsColor) > 0.52;
+
+  // Subtle woven athletic fabric grain
+  ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.05)' : 'rgba(0, 0, 0, 0.1)';
+  for (let y = 0; y < S; y += 8) {
+    ctx.fillRect(0, y, S, 2);
+  }
+  ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.04)';
+  for (let x = 0; x < S; x += 10) {
+    ctx.fillRect(x, 0, 2, S);
   }
 
-  // Shorts hem accent trim
+  // Shorts hem accent trim & double-stitched seam
   ctx.fillStyle = accentColor;
-  ctx.fillRect(0, S - 14, S, 14);
+  ctx.fillRect(0, S - 28, S, 28);
+  ctx.save();
+  ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.22)' : 'rgba(255,255,255,0.2)';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([7, 5]);
+  ctx.beginPath();
+  ctx.moveTo(0, S - 36);
+  ctx.lineTo(S, S - 36);
+  ctx.stroke();
+  ctx.restore();
 
   if (number > 0) {
-    const isLight = getRelativeLuminance(shortsColor) > 0.52;
     const fill = isLight ? '#0f172a' : '#f8fafc';
     const stroke = isLight ? '#ffffff' : '#090d16';
 
-    ctx.font = '900 68px "Arial Narrow", "Roboto Condensed", Impact, sans-serif';
+    ctx.font = '900 136px "Arial Narrow", "Roboto Condensed", Impact, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
-    ctx.lineWidth = 6;
+    ctx.lineWidth = 12;
     ctx.strokeStyle = stroke;
-    ctx.strokeText(String(number), S * 0.5, S * 0.48);
+    ctx.strokeText(String(number), S * 0.5, S * 0.45);
     ctx.fillStyle = fill;
-    ctx.fillText(String(number), S * 0.5, S * 0.48);
+    ctx.fillText(String(number), S * 0.5, S * 0.45);
   }
 
   const tex = configureTexture(canvas, THREE.SRGBColorSpace, 4);

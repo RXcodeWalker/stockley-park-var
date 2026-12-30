@@ -11,6 +11,9 @@ import {
 } from '../types/var';
 import {
   createContactShadowTexture,
+  createGoalkeeperGloveTexture,
+  createJerseyNormalMap,
+  createJerseyRoughnessMap,
   createJerseyTexture,
   createShortsNumberTexture,
 } from './textures';
@@ -104,12 +107,15 @@ function mix(a: number, b: number, t: number): number {
 // Shared Sculpted Athletic Geometries (allocated once per module, zero leaks)
 // ============================================================================
 
+const JERSEY_NORMAL_SCALE = new THREE.Vector2(0.32, 0.32);
+
 let sharedTorsoGeo: THREE.BufferGeometry | null = null;
 let sharedUpperArmGeo: THREE.BufferGeometry | null = null;
 let sharedForearmGeo: THREE.BufferGeometry | null = null;
 let sharedThighBareGeo: THREE.BufferGeometry | null = null;
 let sharedCalfSockGeo: THREE.BufferGeometry | null = null;
 let sharedBootUpperGeo: THREE.BufferGeometry | null = null;
+let sharedSoleplateGeo: THREE.BufferGeometry | null = null;
 
 /**
  * V-taper athletic footballer torso preserving exact CylinderGeometry UVs
@@ -117,7 +123,7 @@ let sharedBootUpperGeo: THREE.BufferGeometry | null = null;
  */
 function getAthleticTorsoGeometry(): THREE.BufferGeometry {
   if (sharedTorsoGeo) return sharedTorsoGeo;
-  const geo = new THREE.CylinderGeometry(1, 1, 0.46, 24, 10, false);
+  const geo = new THREE.CylinderGeometry(1, 1, 0.46, 28, 12, false);
   const pos = geo.attributes.position as THREE.BufferAttribute;
 
   for (let i = 0; i < pos.count; i++) {
@@ -126,20 +132,23 @@ function getAthleticTorsoGeometry(): THREE.BufferGeometry {
     const uz = pos.getZ(i); // cos(theta)
     const t = Math.max(0, Math.min(1, (uy + 0.23) / 0.46));
 
-    // Lateral width (Z): athletic nipped waist flaring to broad lats/shoulders
-    const waistDip = Math.exp(-Math.pow((t - 0.25) / 0.22, 2)) * 0.016;
-    const upperBroad = smoothUnit((t - 0.22) / 0.65) * 0.056;
-    const shoulderRoll = t > 0.88 ? ((t - 0.88) / 0.12) * 0.014 : 0;
-    const rz = 0.156 - waistDip + upperBroad - shoulderRoll;
+    // Lateral width (Z): athletic nipped waist flaring to broad lats/shoulders with soft trapezius roll
+    const waistDip = Math.exp(-Math.pow((t - 0.24) / 0.2, 2)) * 0.018;
+    const upperBroad = smoothUnit((t - 0.22) / 0.62) * 0.058;
+    const shoulderRoll = t > 0.86 ? Math.pow((t - 0.86) / 0.14, 1.35) * 0.02 : 0;
+    const rz = 0.154 - waistDip + upperBroad - shoulderRoll;
 
-    // Front-back depth (X): chest/pec volume on +X, shoulder blade contour on -X
-    const ribExpand = smoothUnit((t - 0.28) / 0.52) * 0.024;
-    const topTaper = t > 0.86 ? ((t - 0.86) / 0.14) * 0.018 : 0;
-    const rxBase = 0.114 - waistDip * 0.6 + ribExpand - topTaper;
-    const pecFactor = ux > 0 ? ux * Math.exp(-Math.pow((t - 0.72) / 0.18, 2)) * 0.018 : 0;
-    const latBack = ux < 0 ? -ux * Math.exp(-Math.pow((t - 0.74) / 0.22, 2)) * 0.01 : 0;
+    // Front-back depth (X): chest/pec volume on +X, subtle abdominal taper, shoulder blade contour on -X
+    const ribExpand = smoothUnit((t - 0.26) / 0.5) * 0.025;
+    const topTaper = t > 0.85 ? Math.pow((t - 0.85) / 0.15, 1.3) * 0.022 : 0;
+    const rxBase = 0.112 - waistDip * 0.58 + ribExpand - topTaper;
+    const pecFactor = ux > 0 ? ux * Math.exp(-Math.pow((t - 0.72) / 0.17, 2)) * 0.02 : 0;
+    const latBack = ux < 0 ? -ux * Math.exp(-Math.pow((t - 0.74) / 0.21, 2)) * 0.012 : 0;
+    // Slight spine groove dip along mid-back (-X, z ~ 0)
+    const spineDip =
+      ux < -0.5 ? Math.exp(-Math.pow(uz / 0.35, 2)) * Math.exp(-Math.pow((t - 0.52) / 0.32, 2)) * 0.005 : 0;
 
-    pos.setXYZ(i, ux * (rxBase + pecFactor + latBack), uy, uz * rz);
+    pos.setXYZ(i, ux * (rxBase + pecFactor + latBack - spineDip), uy, uz * rz);
   }
   geo.computeVertexNormals();
   sharedTorsoGeo = geo;
@@ -148,16 +157,17 @@ function getAthleticTorsoGeometry(): THREE.BufferGeometry {
 
 function getTaperedUpperArmGeometry(): THREE.BufferGeometry {
   if (sharedUpperArmGeo) return sharedUpperArmGeo;
-  const geo = new THREE.CylinderGeometry(1, 1, 0.135, 14, 6, false);
+  const geo = new THREE.CylinderGeometry(1, 1, 0.135, 16, 8, false);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     const ux = pos.getX(i);
     const uy = pos.getY(i);
     const uz = pos.getZ(i);
     const t = Math.max(0, Math.min(1, (uy + 0.0675) / 0.135));
-    const bicepSwell = Math.sin(t * Math.PI) * 0.0055;
-    const r = mix(0.039, 0.046, t) + bicepSwell;
-    pos.setXYZ(i, ux * r * 1.04, uy, uz * r * 0.94);
+    const bicepSwell = Math.sin(t * Math.PI) * 0.006;
+    const tricepBack = ux < 0 ? -ux * Math.sin(t * Math.PI) * 0.003 : 0;
+    const r = mix(0.0385, 0.0465, t) + bicepSwell;
+    pos.setXYZ(i, ux * (r * 1.05 + tricepBack), uy, uz * r * 0.94);
   }
   geo.computeVertexNormals();
   sharedUpperArmGeo = geo;
@@ -166,15 +176,15 @@ function getTaperedUpperArmGeometry(): THREE.BufferGeometry {
 
 function getTaperedForearmGeometry(): THREE.BufferGeometry {
   if (sharedForearmGeo) return sharedForearmGeo;
-  const geo = new THREE.CylinderGeometry(1, 1, 0.24, 14, 6, false);
+  const geo = new THREE.CylinderGeometry(1, 1, 0.24, 16, 8, false);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     const ux = pos.getX(i);
     const uy = pos.getY(i);
     const uz = pos.getZ(i);
     const t = Math.max(0, Math.min(1, (uy + 0.12) / 0.24));
-    const muscle = t > 0.45 ? Math.sin(((t - 0.45) / 0.55) * Math.PI) * 0.004 : 0;
-    const r = mix(0.028, 0.042, Math.pow(t, 0.82)) + muscle;
+    const muscle = t > 0.42 ? Math.sin(((t - 0.42) / 0.58) * Math.PI) * 0.0048 : 0;
+    const r = mix(0.0265, 0.0425, Math.pow(t, 0.8)) + muscle;
     pos.setXYZ(i, ux * r * 1.05, uy, uz * r * 0.9);
   }
   geo.computeVertexNormals();
@@ -184,16 +194,17 @@ function getTaperedForearmGeometry(): THREE.BufferGeometry {
 
 function getSculptedThighGeometry(): THREE.BufferGeometry {
   if (sharedThighBareGeo) return sharedThighBareGeo;
-  const geo = new THREE.CylinderGeometry(1, 1, 0.22, 16, 6, false);
+  const geo = new THREE.CylinderGeometry(1, 1, 0.22, 18, 8, false);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     const ux = pos.getX(i);
     const uy = pos.getY(i);
     const uz = pos.getZ(i);
     const t = Math.max(0, Math.min(1, (uy + 0.11) / 0.22));
-    const quadBulge = ux > 0 ? ux * Math.sin(t * Math.PI) * 0.009 : 0;
-    const r = mix(0.056, 0.074, Math.pow(t, 0.85));
-    pos.setXYZ(i, ux * (r * 1.04 + quadBulge), uy, uz * r * 0.96);
+    const quadBulge = ux > 0 ? ux * Math.sin(t * Math.PI) * 0.011 : 0;
+    const hamstring = ux < 0 ? -ux * Math.exp(-Math.pow((t - 0.62) / 0.34, 2)) * 0.005 : 0;
+    const r = mix(0.055, 0.075, Math.pow(t, 0.84));
+    pos.setXYZ(i, ux * (r * 1.04 + quadBulge + hamstring), uy, uz * r * 0.96);
   }
   geo.computeVertexNormals();
   sharedThighBareGeo = geo;
@@ -202,27 +213,43 @@ function getSculptedThighGeometry(): THREE.BufferGeometry {
 
 function getSculptedCalfGeometry(): THREE.BufferGeometry {
   if (sharedCalfSockGeo) return sharedCalfSockGeo;
-  const geo = new THREE.CylinderGeometry(1, 1, 0.3, 16, 8, false);
+  const geo = new THREE.CylinderGeometry(1, 1, 0.3, 18, 10, false);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     const ux = pos.getX(i);
     const uy = pos.getY(i);
     const uz = pos.getZ(i);
     const t = Math.max(0, Math.min(1, (uy + 0.15) / 0.3)); // 0=ankle, 1=upper calf
-    // Anatomical gastrocnemius calf fullness posteriorly (-X) in upper two-thirds
-    const calfCurve = Math.exp(-Math.pow((t - 0.68) / 0.22, 2));
-    const backBulge = ux < 0 ? -ux * calfCurve * 0.015 : 0;
-    const r = mix(0.039, 0.055, smoothUnit(t * 1.15)) + calfCurve * 0.006;
-    pos.setXYZ(i, ux * (r * 1.02 + backBulge), uy, uz * r * 0.94);
+    // Anatomical gastrocnemius calf fullness posteriorly (-X) and slim Achilles taper near ankle
+    const calfCurve = Math.exp(-Math.pow((t - 0.68) / 0.21, 2));
+    const achillesTaper = t < 0.28 ? (1 - t / 0.28) * 0.004 : 0;
+    const backBulge = ux < 0 ? -ux * calfCurve * 0.017 : 0;
+    const r = mix(0.037, 0.055, smoothUnit(t * 1.15)) + calfCurve * 0.0065 - achillesTaper;
+    pos.setXYZ(i, ux * (r * 1.02 + backBulge), uy, uz * r * 0.93);
   }
   geo.computeVertexNormals();
   sharedCalfSockGeo = geo;
   return geo;
 }
 
+function bootHalfWidth(tX: number): number {
+  if (tX < 0.35) {
+    return mix(0.035, 0.0335, tX / 0.35);
+  } else if (tX < 0.72) {
+    return mix(0.0335, 0.0445, smoothUnit((tX - 0.35) / 0.37));
+  }
+  return mix(0.0445, 0.019, smoothUnit((tX - 0.72) / 0.28));
+}
+
+function bootEndRound(tX: number): number {
+  if (tX > 0.82) return Math.sqrt(Math.max(0.08, 1 - Math.pow((tX - 0.82) / 0.18, 2)));
+  if (tX < 0.1) return Math.sqrt(Math.max(0.18, 1 - Math.pow((0.1 - tX) / 0.1, 2)));
+  return 1;
+}
+
 function getCurvedBootGeometry(): THREE.BufferGeometry {
   if (sharedBootUpperGeo) return sharedBootUpperGeo;
-  const geo = new THREE.BoxGeometry(1, 1, 1, 14, 5, 6);
+  const geo = new THREE.BoxGeometry(1, 1, 1, 18, 6, 8);
   const pos = geo.attributes.position as THREE.BufferAttribute;
 
   for (let i = 0; i < pos.count; i++) {
@@ -234,49 +261,64 @@ function getCurvedBootGeometry(): THREE.BufferGeometry {
     const tY = v + 0.5; // 0 = sole bottom, 1 = upper crest
     const wNorm = w * 2; // [-1 .. +1]
 
-    // Sleek football boot plan-view outline
-    let halfW = 0.038;
-    if (tX < 0.35) {
-      halfW = mix(0.035, 0.034, tX / 0.35);
-    } else if (tX < 0.72) {
-      halfW = mix(0.034, 0.044, smoothUnit((tX - 0.35) / 0.37));
-    } else {
-      halfW = mix(0.044, 0.018, smoothUnit((tX - 0.72) / 0.28));
-    }
+    const halfW = bootHalfWidth(tX);
+    const endRound = bootEndRound(tX);
 
-    // Round off toe & heel horizontally
-    const endRound =
-      tX > 0.82
-        ? Math.sqrt(Math.max(0.08, 1 - Math.pow((tX - 0.82) / 0.18, 2)))
-        : tX < 0.1
-          ? Math.sqrt(Math.max(0.18, 1 - Math.pow((0.1 - tX) / 0.1, 2)))
-          : 1;
-
-    // Dorsal arch curve from collar down along vamp to low toe box
+    // Dorsal arch curve from collar down along vamp to low aerodynamic toe box
     let topY = 0.004;
     if (tX < 0.22) {
-      topY = mix(0.006, -0.008, tX / 0.22);
+      topY = mix(0.007, -0.008, tX / 0.22);
     } else if (tX < 0.42) {
       topY = mix(-0.008, 0.002, smoothUnit((tX - 0.22) / 0.2));
     } else {
-      topY = mix(0.002, -0.038, Math.pow((tX - 0.42) / 0.58, 1.15));
+      topY = mix(0.002, -0.039, Math.pow((tX - 0.42) / 0.58, 1.12));
     }
 
-    const toeSpring = tX > 0.76 ? Math.pow((tX - 0.76) / 0.24, 2) * 0.007 : 0;
+    const toeSpring = tX > 0.74 ? Math.pow((tX - 0.74) / 0.26, 2) * 0.0085 : 0;
     const botY = -0.064 + toeSpring;
 
     // Cross-sectional bevel rounding along upper instep
-    const domeFactor = tY > 0.35 ? Math.sqrt(Math.max(0.15, 1 - Math.pow(wNorm, 2) * 0.55)) : 1;
-    const widthTaperTop = tY > 0.5 ? mix(1.0, 0.74, (tY - 0.5) * 2) : 1.0;
+    const domeFactor = tY > 0.32 ? Math.sqrt(Math.max(0.14, 1 - Math.pow(wNorm, 2) * 0.58)) : 1;
+    const widthTaperTop = tY > 0.48 ? mix(1.0, 0.72, (tY - 0.48) * 1.92) : 1.0;
 
-    const outX = mix(-0.048, 0.184, tX);
-    const outY = mix(botY, topY, tY) - (1 - domeFactor) * 0.012 * tY;
+    const outX = mix(-0.048, 0.186, tX);
+    const outY = mix(botY, topY, tY) - (1 - domeFactor) * 0.0125 * tY;
     const outZ = wNorm * halfW * endRound * widthTaperTop;
 
     pos.setXYZ(i, outX, outY, outZ);
   }
   geo.computeVertexNormals();
   sharedBootUpperGeo = geo;
+  return geo;
+}
+
+/**
+ * Contoured TPU soleplate matching the exact curved boot footprint & toe spring.
+ */
+function getContouredSoleplateGeometry(): THREE.BufferGeometry {
+  if (sharedSoleplateGeo) return sharedSoleplateGeo;
+  const geo = new THREE.BoxGeometry(1, 1, 1, 16, 2, 6);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+
+  for (let i = 0; i < pos.count; i++) {
+    const tX = pos.getX(i) + 0.5;
+    const tY = pos.getY(i) + 0.5;
+    const wNorm = pos.getZ(i) * 2;
+
+    const halfW = bootHalfWidth(tX) * 1.02;
+    const endRound = bootEndRound(tX);
+    const toeSpring = tX > 0.74 ? Math.pow((tX - 0.74) / 0.26, 2) * 0.0085 : 0;
+    // Slight midfoot arch narrowing / bevel for realistic speed-boot plate
+    const archPinch = tX > 0.32 && tX < 0.58 ? 1 - Math.sin(((tX - 0.32) / 0.26) * Math.PI) * 0.16 : 1;
+
+    const outX = mix(-0.046, 0.182, tX);
+    const outY = mix(-0.072 + toeSpring, -0.061 + toeSpring, tY);
+    const outZ = wNorm * halfW * endRound * archPinch;
+
+    pos.setXYZ(i, outX, outY, outZ);
+  }
+  geo.computeVertexNormals();
+  sharedSoleplateGeo = geo;
   return geo;
 }
 
@@ -300,23 +342,34 @@ const ActorHairMesh: React.FC<{
   switch (style) {
     case 'buzz':
       return (
-        <mesh position={[-0.008, 0.122, 0]} castShadow userData={headTag}>
-          <sphereGeometry args={[0.1095, 16, 14, 0, Math.PI * 2, 0, Math.PI * 0.54]} />
-          <meshStandardMaterial color={hairColor} roughness={0.92} />
-        </mesh>
+        <group>
+          <mesh position={[-0.008, 0.122, 0]} castShadow userData={headTag}>
+            <sphereGeometry args={[0.1095, 20, 16, 0, Math.PI * 2, 0, Math.PI * 0.54]} />
+            <meshStandardMaterial color={hairColor} roughness={0.94} />
+          </mesh>
+          {/* Subtle crown buzz volume */}
+          <mesh position={[-0.006, 0.194, 0]} scale={[0.92, 0.32, 0.86]} castShadow userData={headTag}>
+            <sphereGeometry args={[0.088, 16, 12]} />
+            <meshStandardMaterial color={hairColor} roughness={0.92} />
+          </mesh>
+        </group>
       );
 
     case 'fade':
       return (
         <group>
           <mesh position={[-0.012, 0.128, 0]} castShadow userData={headTag}>
-            <sphereGeometry args={[0.107, 16, 14, 0, Math.PI * 2, 0, Math.PI * 0.54]} />
-            <meshStandardMaterial color={hairColor} roughness={0.86} />
+            <sphereGeometry args={[0.107, 20, 16, 0, Math.PI * 2, 0, Math.PI * 0.52]} />
+            <meshStandardMaterial color={hairColor} roughness={0.88} />
           </mesh>
-          {/* Elevated flat-top / crop crown */}
-          <mesh position={[-0.005, 0.205, 0]} castShadow userData={headTag}>
-            <cylinderGeometry args={[0.074, 0.084, 0.044, 14]} />
-            <meshStandardMaterial color={hairColor} roughness={0.82} />
+          {/* Smoothly rounded crop crown fade */}
+          <mesh position={[0.002, 0.198, 0]} scale={[1.06, 0.48, 0.9]} castShadow userData={headTag}>
+            <sphereGeometry args={[0.084, 18, 14]} />
+            <meshStandardMaterial color={hairColor} roughness={0.8} />
+          </mesh>
+          <mesh position={[0.028, 0.196, 0]} scale={[0.9, 0.36, 0.84]} castShadow userData={headTag}>
+            <sphereGeometry args={[0.068, 14, 12]} />
+            <meshStandardMaterial color={hairColor} roughness={0.78} />
           </mesh>
         </group>
       );
@@ -325,13 +378,19 @@ const ActorHairMesh: React.FC<{
       return (
         <group>
           <mesh position={[-0.014, 0.136, 0]} castShadow userData={headTag}>
-            <sphereGeometry args={[0.106, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.56]} />
-            <meshStandardMaterial color={hairColor} roughness={0.88} />
+            <sphereGeometry args={[0.106, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.56]} />
+            <meshStandardMaterial color={hairColor} roughness={0.9} />
           </mesh>
           {CURL_OFFSETS.map(([cx, cy, cz, cr], idx) => (
-            <mesh key={`curl_${idx}`} position={[cx, cy, cz]} castShadow userData={headTag}>
-              <sphereGeometry args={[cr, 10, 10]} />
-              <meshStandardMaterial color={hairColor} roughness={0.88} />
+            <mesh
+              key={`curl_${idx}`}
+              position={[cx, cy, cz]}
+              scale={[1.04, 0.92, 0.98]}
+              castShadow
+              userData={headTag}
+            >
+              <sphereGeometry args={[cr * 0.96, 12, 10]} />
+              <meshStandardMaterial color={hairColor} roughness={0.86} />
             </mesh>
           ))}
         </group>
@@ -341,17 +400,29 @@ const ActorHairMesh: React.FC<{
       return (
         <group>
           <mesh position={[-0.015, 0.136, 0]} castShadow userData={headTag}>
-            <sphereGeometry args={[0.106, 16, 14, 0, Math.PI * 2, 0, Math.PI * 0.58]} />
-            <meshStandardMaterial color={hairColor} roughness={0.44} metalness={0.08} />
+            <sphereGeometry args={[0.106, 20, 16, 0, Math.PI * 2, 0, Math.PI * 0.58]} />
+            <meshStandardMaterial color={hairColor} roughness={0.38} metalness={0.1} />
           </mesh>
+          {/* Smooth swept-back pompadour wave instead of boxy slab */}
           <mesh
-            position={[-0.008, 0.205, 0]}
-            rotation={[0, 0, 0.22]}
+            position={[0.008, 0.2, 0]}
+            rotation={[0, 0, 0.18]}
+            scale={[1.28, 0.44, 0.78]}
             castShadow
             userData={headTag}
           >
-            <boxGeometry args={[0.145, 0.042, 0.084]} />
-            <meshStandardMaterial color={hairColor} roughness={0.42} metalness={0.08} />
+            <sphereGeometry args={[0.072, 18, 14]} />
+            <meshStandardMaterial color={hairColor} roughness={0.36} metalness={0.12} />
+          </mesh>
+          <mesh
+            position={[-0.036, 0.19, 0]}
+            rotation={[0, 0, 0.42]}
+            scale={[1.05, 0.38, 0.72]}
+            castShadow
+            userData={headTag}
+          >
+            <sphereGeometry args={[0.068, 16, 12]} />
+            <meshStandardMaterial color={hairColor} roughness={0.38} metalness={0.1} />
           </mesh>
         </group>
       );
@@ -360,8 +431,8 @@ const ActorHairMesh: React.FC<{
       return (
         <group>
           <mesh position={[-0.014, 0.136, 0]} castShadow userData={headTag}>
-            <sphereGeometry args={[0.107, 16, 14, 0, Math.PI * 2, 0, Math.PI * 0.58]} />
-            <meshStandardMaterial color={hairColor} roughness={0.58} />
+            <sphereGeometry args={[0.107, 20, 16, 0, Math.PI * 2, 0, Math.PI * 0.58]} />
+            <meshStandardMaterial color={hairColor} roughness={0.56} />
           </mesh>
           <mesh
             position={[-0.106, 0.142, 0]}
@@ -369,16 +440,25 @@ const ActorHairMesh: React.FC<{
             castShadow
             userData={headTag}
           >
-            <cylinderGeometry args={[0.028, 0.028, 0.016, 10]} />
-            <meshStandardMaterial color={accentColor} roughness={0.5} />
+            <torusGeometry args={[0.025, 0.008, 8, 14]} />
+            <meshStandardMaterial color={accentColor} roughness={0.48} />
           </mesh>
           <mesh
-            position={[-0.142, 0.115, 0]}
+            position={[-0.138, 0.116, 0]}
             rotation={[0, 0, 0.72]}
             castShadow
             userData={headTag}
           >
-            <capsuleGeometry args={[0.028, 0.085, 6, 10]} />
+            <capsuleGeometry args={[0.027, 0.072, 8, 12]} />
+            <meshStandardMaterial color={hairColor} roughness={0.58} />
+          </mesh>
+          <mesh
+            position={[-0.168, 0.078, 0]}
+            rotation={[0, 0, 0.85]}
+            castShadow
+            userData={headTag}
+          >
+            <coneGeometry args={[0.024, 0.055, 10]} />
             <meshStandardMaterial color={hairColor} roughness={0.62} />
           </mesh>
         </group>
@@ -387,14 +467,37 @@ const ActorHairMesh: React.FC<{
     case 'short':
     default:
       return (
-        <mesh position={[-0.015, 0.138, 0]} castShadow userData={headTag}>
-          <sphereGeometry args={[0.106, 16, 14, 0, Math.PI * 2, 0, Math.PI * 0.58]} />
-          <meshStandardMaterial color={hairColor} roughness={0.82} />
-        </mesh>
+        <group>
+          <mesh position={[-0.015, 0.138, 0]} castShadow userData={headTag}>
+            <sphereGeometry args={[0.106, 20, 16, 0, Math.PI * 2, 0, Math.PI * 0.58]} />
+            <meshStandardMaterial color={hairColor} roughness={0.8} />
+          </mesh>
+          {/* Sculpted crown & front fringe volume */}
+          <mesh position={[0.018, 0.194, 0]} scale={[1.08, 0.36, 0.86]} castShadow userData={headTag}>
+            <sphereGeometry args={[0.078, 16, 12]} />
+            <meshStandardMaterial color={hairColor} roughness={0.78} />
+          </mesh>
+        </group>
       );
   }
 });
 ActorHairMesh.displayName = 'ActorHairMesh';
+
+const FOREFOOT_STUD_POSITIONS: ReadonlyArray<[number, number, number]> = [
+  [0.088, -0.076, -0.026],
+  [0.088, -0.076, 0.026],
+  [0.122, -0.075, -0.027],
+  [0.122, -0.075, 0.027],
+  [0.156, -0.071, -0.019],
+  [0.156, -0.071, 0.019],
+];
+
+const HEEL_STUD_POSITIONS: ReadonlyArray<[number, number, number]> = [
+  [-0.032, -0.078, -0.022],
+  [-0.032, -0.078, 0.022],
+  [0.008, -0.078, -0.024],
+  [0.008, -0.078, 0.024],
+];
 
 const BootMeshAssembly: React.FC<{
   sideLabel: 'Left Boot' | 'Right Boot';
@@ -402,52 +505,95 @@ const BootMeshAssembly: React.FC<{
   sockColor: string;
   accentColor: string;
   bootGeo: THREE.BufferGeometry;
+  soleplateGeo: THREE.BufferGeometry;
   makeTag: (part: string) => RaycastTag;
-}> = React.memo(({ sideLabel, bootColor, sockColor, accentColor, bootGeo, makeTag }) => {
+}> = React.memo(({ sideLabel, bootColor, sockColor, accentColor, bootGeo, soleplateGeo, makeTag }) => {
   const bootTag = useMemo(() => makeTag(sideLabel), [makeTag, sideLabel]);
   return (
     <group>
       {/* Ankle Collar */}
       <mesh castShadow userData={bootTag}>
-        <sphereGeometry args={[0.041, 10, 10]} />
-        <meshStandardMaterial color={sockColor} roughness={0.8} />
+        <sphereGeometry args={[0.041, 12, 10]} />
+        <meshStandardMaterial color={sockColor} roughness={0.82} />
       </mesh>
-      {/* Padded Boot Ankle Collar Rim */}
+      {/* Padded Knit Boot Ankle Collar Rim */}
       <mesh position={[0.008, -0.006, 0]} rotation={[0.1, 0, -0.18]} userData={bootTag}>
-        <torusGeometry args={[0.038, 0.01, 8, 16]} />
-        <meshStandardMaterial color={accentColor} roughness={0.48} />
+        <torusGeometry args={[0.038, 0.0105, 10, 18]} />
+        <meshStandardMaterial color={accentColor} roughness={0.46} />
       </mesh>
       {/* Curved Sculpted Vamp / Heel Counter / Toe Box */}
       <mesh geometry={bootGeo} castShadow receiveShadow userData={bootTag}>
-        <meshStandardMaterial color={bootColor} roughness={0.34} metalness={0.14} />
+        <meshPhysicalMaterial
+          color={bootColor}
+          roughness={0.32}
+          metalness={0.14}
+          clearcoat={0.28}
+          clearcoatRoughness={0.35}
+        />
       </mesh>
-      {/* Heel Counter Reinforcement Cup */}
-      <mesh position={[-0.028, -0.032, 0]} scale={[0.8, 1.0, 0.96]} castShadow userData={bootTag}>
-        <cylinderGeometry args={[0.033, 0.037, 0.056, 12, 1, false, Math.PI * 0.5, Math.PI]} />
-        <meshStandardMaterial color={accentColor} roughness={0.38} metalness={0.18} />
+      {/* Heel Counter Reinforcement Cup + Dual Stabilizer Ribs */}
+      <mesh position={[-0.028, -0.032, 0]} scale={[0.82, 1.0, 0.96]} castShadow userData={bootTag}>
+        <cylinderGeometry args={[0.033, 0.037, 0.056, 14, 1, false, Math.PI * 0.5, Math.PI]} />
+        <meshStandardMaterial color={accentColor} roughness={0.36} metalness={0.22} />
+      </mesh>
+      <mesh position={[-0.044, -0.034, 0]} castShadow userData={bootTag}>
+        <boxGeometry args={[0.012, 0.048, 0.01]} />
+        <meshStandardMaterial color="#0f172a" roughness={0.38} metalness={0.3} />
       </mesh>
       {/* Sculpted Boot Tongue */}
-      <mesh position={[0.038, -0.005, 0]} rotation={[0, 0, -0.58]} castShadow userData={bootTag}>
-        <boxGeometry args={[0.056, 0.01, 0.044]} />
+      <mesh position={[0.038, -0.006, 0]} rotation={[0, 0, -0.56]} castShadow userData={bootTag}>
+        <boxGeometry args={[0.058, 0.011, 0.042]} />
         <meshStandardMaterial color={bootColor} roughness={0.42} />
       </mesh>
-      {/* Contoured TPU Soleplate */}
-      <mesh position={[0.068, -0.067, 0]} castShadow userData={bootTag}>
-        <boxGeometry args={[0.215, 0.012, 0.074]} />
-        <meshStandardMaterial color="#f1f5f9" roughness={0.32} metalness={0.32} />
+      {/* Instep Lace Bars (visible in 4x loupe close-ups) */}
+      {([0, 1, 2, 3] as const).map((li) => {
+        const lx = 0.046 + li * 0.014;
+        const ly = -0.006 - li * 0.0068;
+        return (
+          <mesh
+            key={`${sideLabel}_lace_${li}`}
+            position={[lx, ly, 0]}
+            rotation={[0, 0, -0.45]}
+            userData={bootTag}
+          >
+            <boxGeometry args={[0.0045, 0.0045, 0.032 - li * 0.002]} />
+            <meshStandardMaterial color={accentColor} roughness={0.62} />
+          </mesh>
+        );
+      })}
+      {/* Sculpted Contoured TPU Soleplate */}
+      <mesh geometry={soleplateGeo} castShadow receiveShadow userData={bootTag}>
+        <meshStandardMaterial color="#0f172a" roughness={0.34} metalness={0.42} />
       </mesh>
-      {/* 6 Traction Studs */}
-      {([-0.024, 0.055, 0.132] as const).map((sx, sIdx) => (
-        <React.Fragment key={`${sideLabel}_stud_${sIdx}`}>
-          <mesh position={[sx, -0.076, -0.024]} userData={bootTag}>
-            <cylinderGeometry args={[0.0065, 0.0045, 0.013, 6]} />
-            <meshStandardMaterial color="#e2e8f0" metalness={0.78} roughness={0.22} />
+      {/* Subtle metallic midfoot torsion spine */}
+      <mesh position={[0.058, -0.068, 0]} userData={bootTag}>
+        <boxGeometry args={[0.072, 0.006, 0.022]} />
+        <meshStandardMaterial color="#cbd5e1" roughness={0.26} metalness={0.72} />
+      </mesh>
+      {/* 10-Stud Mixed Traction Layout (4 Heel + 6 Forefoot: Molded Collar + Metallic Tip) */}
+      {HEEL_STUD_POSITIONS.map(([sx, sy, sz], sIdx) => (
+        <group key={`${sideLabel}_hstud_${sIdx}`} position={[sx, sy, sz]} userData={bootTag}>
+          <mesh position={[0, 0.003, 0]}>
+            <cylinderGeometry args={[0.0078, 0.0065, 0.008, 8]} />
+            <meshStandardMaterial color="#1e293b" roughness={0.5} metalness={0.2} />
           </mesh>
-          <mesh position={[sx, -0.076, 0.024]} userData={bootTag}>
-            <cylinderGeometry args={[0.0065, 0.0045, 0.013, 6]} />
-            <meshStandardMaterial color="#e2e8f0" metalness={0.78} roughness={0.22} />
+          <mesh position={[0, -0.0045, 0]}>
+            <cylinderGeometry args={[0.0062, 0.0042, 0.011, 8]} />
+            <meshStandardMaterial color="#e2e8f0" metalness={0.86} roughness={0.18} />
           </mesh>
-        </React.Fragment>
+        </group>
+      ))}
+      {FOREFOOT_STUD_POSITIONS.map(([sx, sy, sz], sIdx) => (
+        <group key={`${sideLabel}_fstud_${sIdx}`} position={[sx, sy, sz]} userData={bootTag}>
+          <mesh position={[0, 0.0025, 0]}>
+            <cylinderGeometry args={[0.0072, 0.006, 0.007, 8]} />
+            <meshStandardMaterial color="#1e293b" roughness={0.5} metalness={0.2} />
+          </mesh>
+          <mesh position={[0, -0.004, 0]}>
+            <cylinderGeometry args={[0.0056, 0.0038, 0.01, 8]} />
+            <meshStandardMaterial color="#f1f5f9" metalness={0.86} roughness={0.18} />
+          </mesh>
+        </group>
       ))}
     </group>
   );
@@ -460,41 +606,56 @@ const HandAssembly: React.FC<{
   skinTone: string;
   gloveColor: string;
   accentColor: string;
+  gloveTexture: THREE.CanvasTexture;
   handTag: RaycastTag;
-}> = React.memo(({ side, isKeeper, skinTone, gloveColor, accentColor, handTag }) => {
+}> = React.memo(({ side, isKeeper, skinTone, gloveColor, accentColor, gloveTexture, handTag }) => {
   const thumbSign = side === 'left' ? 1 : -1;
   if (isKeeper) {
     return (
       <group>
-        {/* Keeper Glove Elastic Wrist Cuff */}
-        <mesh position={[0.004, -0.214, 0]} userData={handTag}>
-          <cylinderGeometry args={[0.036, 0.038, 0.034, 12]} />
-          <meshStandardMaterial color={accentColor} roughness={0.55} />
+        {/* Keeper Glove Elastic Wrist Cuff + Wrap Strap */}
+        <mesh position={[0.004, -0.214, 0]} castShadow userData={handTag}>
+          <cylinderGeometry args={[0.036, 0.039, 0.038, 14]} />
+          <meshStandardMaterial color={accentColor} roughness={0.56} />
         </mesh>
-        {/* Padded Latex Palm */}
-        <mesh position={[0.012, -0.254, 0]} castShadow userData={handTag}>
-          <boxGeometry args={[0.082, 0.068, 0.054]} />
-          <meshStandardMaterial color={gloveColor} roughness={0.52} />
+        <mesh position={[0.005, -0.222, 0]} userData={handTag}>
+          <cylinderGeometry args={[0.04, 0.04, 0.016, 14]} />
+          <meshStandardMaterial color="#0f172a" roughness={0.44} />
         </mesh>
-        {/* Curved Glove Finger Mitts */}
+        {/* Textured High-Grip Padded Latex Palm */}
+        <mesh position={[0.012, -0.256, 0]} castShadow receiveShadow userData={handTag}>
+          <boxGeometry args={[0.082, 0.068, 0.046]} />
+          <meshStandardMaterial
+            map={gloveTexture}
+            roughness={0.48}
+            metalness={0.04}
+          />
+        </mesh>
+        {/* Articulated Padded Finger Segments (4 sculpted tips) */}
+        {([-0.028, -0.009, 0.01, 0.028] as const).map((fz, fi) => {
+          const fingerLen = fi === 1 || fi === 2 ? 0.05 : fi === 0 ? 0.044 : 0.038;
+          return (
+            <mesh
+              key={`gk_finger_${side}_${fi}`}
+              position={[0.018 + fz, -0.286 - fingerLen * 0.34, 0]}
+              rotation={[0, 0, 0.1 + (fi - 1.5) * 0.03]}
+              castShadow
+              userData={handTag}
+            >
+              <capsuleGeometry args={[0.0105, fingerLen * 0.55, 5, 8]} />
+              <meshStandardMaterial map={gloveTexture} roughness={0.48} />
+            </mesh>
+          );
+        })}
+        {/* Padded Roll-Finger Thumb Wrap */}
         <mesh
-          position={[0.016, -0.302, 0]}
-          rotation={[0, 0, 0.14]}
+          position={[0.054, -0.256, thumbSign * 0.015]}
+          rotation={[0, 0, -0.46]}
           castShadow
           userData={handTag}
         >
-          <boxGeometry args={[0.078, 0.048, 0.046]} />
-          <meshStandardMaterial color={gloveColor} roughness={0.5} />
-        </mesh>
-        {/* Padded Thumb Wrap */}
-        <mesh
-          position={[0.054, -0.256, thumbSign * 0.016]}
-          rotation={[0, 0, -0.45]}
-          castShadow
-          userData={handTag}
-        >
-          <capsuleGeometry args={[0.014, 0.032, 4, 8]} />
-          <meshStandardMaterial color={gloveColor} roughness={0.52} />
+          <capsuleGeometry args={[0.0135, 0.034, 5, 8]} />
+          <meshStandardMaterial color={gloveColor} roughness={0.48} />
         </mesh>
       </group>
     );
@@ -504,13 +665,25 @@ const HandAssembly: React.FC<{
     <group>
       {/* Wrist Transition */}
       <mesh position={[0.004, -0.228, 0]} castShadow userData={handTag}>
-        <sphereGeometry args={[0.025, 8, 8]} />
-        <meshStandardMaterial color={skinTone} roughness={0.65} />
+        <sphereGeometry args={[0.0245, 10, 10]} />
+        <meshPhysicalMaterial
+          color={skinTone}
+          roughness={0.58}
+          sheen={0.26}
+          sheenRoughness={0.6}
+          sheenColor="#ffd6c2"
+        />
       </mesh>
       {/* Sculpted Palm */}
       <mesh position={[0.008, -0.252, 0]} scale={[1.15, 1, 0.72]} castShadow userData={handTag}>
         <boxGeometry args={[0.048, 0.048, 0.048]} />
-        <meshStandardMaterial color={skinTone} roughness={0.65} />
+        <meshPhysicalMaterial
+          color={skinTone}
+          roughness={0.58}
+          sheen={0.26}
+          sheenRoughness={0.6}
+          sheenColor="#ffd6c2"
+        />
       </mesh>
       {/* Tapered Finger Block */}
       <mesh
@@ -521,7 +694,13 @@ const HandAssembly: React.FC<{
         userData={handTag}
       >
         <boxGeometry args={[0.046, 0.042, 0.046]} />
-        <meshStandardMaterial color={skinTone} roughness={0.65} />
+        <meshPhysicalMaterial
+          color={skinTone}
+          roughness={0.58}
+          sheen={0.26}
+          sheenRoughness={0.6}
+          sheenColor="#ffd6c2"
+        />
       </mesh>
       {/* Articulated Thumb Silhouette */}
       <mesh
@@ -530,8 +709,14 @@ const HandAssembly: React.FC<{
         castShadow
         userData={handTag}
       >
-        <capsuleGeometry args={[0.009, 0.024, 4, 8]} />
-        <meshStandardMaterial color={skinTone} roughness={0.65} />
+        <capsuleGeometry args={[0.009, 0.024, 5, 8]} />
+        <meshPhysicalMaterial
+          color={skinTone}
+          roughness={0.58}
+          sheen={0.26}
+          sheenRoughness={0.6}
+          sheenColor="#ffd6c2"
+        />
       </mesh>
     </group>
   );
@@ -557,9 +742,18 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
     [actor, homeKit, awayKit]
   );
 
+  const gloveColor = actor.glovesColor ?? '#bef264';
+
   const jerseyTexture = useMemo(
     () => createJerseyTexture(effectiveKit, isOfficial ? 0 : actor.number, isKeeper),
     [effectiveKit, isOfficial, actor.number, isKeeper]
+  );
+
+  const jerseyNormalMap = useMemo(() => createJerseyNormalMap(), []);
+  const jerseyRoughnessMap = useMemo(() => createJerseyRoughnessMap(), []);
+  const gloveTexture = useMemo(
+    () => createGoalkeeperGloveTexture(gloveColor, effectiveKit.accent),
+    [gloveColor, effectiveKit.accent]
   );
 
   const shortsNumberTexture = useMemo(
@@ -578,6 +772,7 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
   const thighGeo = useMemo(() => getSculptedThighGeometry(), []);
   const calfGeo = useMemo(() => getSculptedCalfGeometry(), []);
   const bootGeo = useMemo(() => getCurvedBootGeometry(), []);
+  const soleplateGeo = useMemo(() => getContouredSoleplateGeometry(), []);
 
   const hairStyle = useMemo(() => resolveHairStyle(actor), [actor]);
   const showShinPads = actor.hasShinPads !== false && !isOfficial;
@@ -852,7 +1047,6 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
     }
   });
 
-  const gloveColor = actor.glovesColor ?? '#bef264';
   const refCardColor = stadiumVerdict?.cardToShow === 'red' ? '#ff2e4c' : '#facc15';
   const armbandColor =
     effectiveKit.primary.toLowerCase() === '#facc15' ? '#00e5ff' : '#facc15';
@@ -961,7 +1155,7 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
 
         {/* Articulated Torso */}
         <group ref={torsoRef} position={[0, 0.04, 0]}>
-          {/* V-Taper Sculpted Athletic Jersey Torso */}
+          {/* V-Taper Sculpted Athletic Jersey Torso with Woven Normal, Sweat Roughness & Fabric Sheen */}
           <mesh
             geometry={torsoGeo}
             position={[0, 0.23, 0]}
@@ -969,23 +1163,44 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
             receiveShadow
             userData={makeTag('Torso')}
           >
-            <meshStandardMaterial map={jerseyTexture} roughness={0.7} metalness={0.04} />
+            <meshPhysicalMaterial
+              map={jerseyTexture}
+              normalMap={jerseyNormalMap}
+              normalScale={JERSEY_NORMAL_SCALE}
+              roughnessMap={jerseyRoughnessMap}
+              roughness={0.86}
+              metalness={0.02}
+              sheen={0.42}
+              sheenRoughness={0.68}
+              sheenColor={effectiveKit.primary}
+            />
           </mesh>
 
           {/* Layered 3D Kit Collar (Outer Ribbed Collar + Inner Trim + V-Neck Notch) */}
           <group position={[0, 0.456, 0]} userData={makeTag('Torso')}>
             <mesh castShadow>
-              <cylinderGeometry args={[0.088, 0.114, 0.038, 18]} />
-              <meshStandardMaterial color={effectiveKit.accent} roughness={0.62} />
+              <cylinderGeometry args={[0.086, 0.116, 0.04, 22]} />
+              <meshPhysicalMaterial
+                color={effectiveKit.accent}
+                roughness={0.68}
+                sheen={0.35}
+                sheenRoughness={0.65}
+                sheenColor={effectiveKit.accent}
+              />
             </mesh>
-            <mesh position={[0, 0.016, 0]} rotation={[Math.PI * 0.5, 0, 0]}>
-              <torusGeometry args={[0.078, 0.012, 8, 20]} />
+            <mesh position={[0, 0.017, 0]} rotation={[Math.PI * 0.5, 0, 0]}>
+              <torusGeometry args={[0.076, 0.012, 10, 22]} />
               <meshStandardMaterial color={effectiveKit.secondary} roughness={0.68} />
             </mesh>
             {/* Front V-Neck Collar Overlap */}
             <mesh position={[0.084, -0.012, 0]} rotation={[0, 0, -0.45]}>
               <boxGeometry args={[0.026, 0.036, 0.048]} />
               <meshStandardMaterial color={effectiveKit.accent} roughness={0.62} />
+            </mesh>
+            {/* Subtle Back Collar Nape Seam Tab */}
+            <mesh position={[-0.086, 0.008, 0]}>
+              <boxGeometry args={[0.012, 0.026, 0.034]} />
+              <meshStandardMaterial color={effectiveKit.secondary} roughness={0.55} />
             </mesh>
           </group>
 
@@ -1003,10 +1218,26 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
             </group>
           )}
 
-          {/* Tapered Neck + Sternocleidomastoid Transition */}
+          {/* Tapered Neck + Soft Trapezius Collar Transition */}
           <mesh position={[0, 0.498, 0]} castShadow userData={headTag}>
-            <cylinderGeometry args={[0.05, 0.068, 0.095, 14]} />
-            <meshStandardMaterial color={actor.skinTone} roughness={0.64} />
+            <cylinderGeometry args={[0.049, 0.069, 0.098, 16]} />
+            <meshPhysicalMaterial
+              color={actor.skinTone}
+              roughness={0.56}
+              sheen={0.28}
+              sheenRoughness={0.58}
+              sheenColor="#ffd6c2"
+            />
+          </mesh>
+          <mesh position={[0, 0.468, 0]} scale={[0.92, 0.55, 1.12]} castShadow userData={headTag}>
+            <sphereGeometry args={[0.072, 14, 10]} />
+            <meshPhysicalMaterial
+              color={actor.skinTone}
+              roughness={0.56}
+              sheen={0.28}
+              sheenRoughness={0.58}
+              sheenColor="#ffd6c2"
+            />
           </mesh>
 
           {/* SAOT Spine Rod & Shoulder Crossbar */}
@@ -1031,7 +1262,7 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
             </group>
           )}
 
-          {/* Head Group with Sculpted Jawline, Chin, Brow Ridge, Nose Bridge & Eyes */}
+          {/* Head Group with Sculpted Jawline, Chin, Brow Ridge, Nose Bridge, Eyes & Mouth */}
           <group ref={headRef} position={[0, 0.55, 0]}>
             {/* Cranium */}
             <mesh
@@ -1041,8 +1272,14 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
               receiveShadow
               userData={headTag}
             >
-              <sphereGeometry args={[0.105, 18, 16]} />
-              <meshStandardMaterial color={actor.skinTone} roughness={0.62} />
+              <sphereGeometry args={[0.105, 22, 18]} />
+              <meshPhysicalMaterial
+                color={actor.skinTone}
+                roughness={0.55}
+                sheen={0.3}
+                sheenRoughness={0.56}
+                sheenColor="#ffd6c2"
+              />
             </mesh>
             {/* Jawline & Chin Mandible */}
             <mesh
@@ -1052,8 +1289,14 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
               castShadow
               userData={headTag}
             >
-              <sphereGeometry args={[0.072, 14, 12]} />
-              <meshStandardMaterial color={actor.skinTone} roughness={0.63} />
+              <sphereGeometry args={[0.072, 16, 14]} />
+              <meshPhysicalMaterial
+                color={actor.skinTone}
+                roughness={0.56}
+                sheen={0.28}
+                sheenRoughness={0.58}
+                sheenColor="#ffd6c2"
+              />
             </mesh>
             {/* Deterministic / Configured Hairstyle */}
             <ActorHairMesh
@@ -1064,28 +1307,39 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
             />
             {/* Sculpted Brow Ridge */}
             <mesh position={[0.088, 0.132, 0]} castShadow userData={headTag}>
-              <boxGeometry args={[0.026, 0.016, 0.096]} />
-              <meshStandardMaterial color={actor.skinTone} roughness={0.62} />
+              <boxGeometry args={[0.026, 0.015, 0.096]} />
+              <meshPhysicalMaterial
+                color={actor.skinTone}
+                roughness={0.54}
+                sheen={0.26}
+                sheenRoughness={0.56}
+                sheenColor="#ffd6c2"
+              />
             </mesh>
             {/* Eyebrows */}
             <mesh position={[0.098, 0.136, -0.032]} rotation={[0.08, 0, 0]} userData={headTag}>
-              <boxGeometry args={[0.014, 0.008, 0.032]} />
-              <meshStandardMaterial color={actor.hairColor} roughness={0.75} />
+              <boxGeometry args={[0.014, 0.0075, 0.033]} />
+              <meshStandardMaterial color={actor.hairColor} roughness={0.78} />
             </mesh>
             <mesh position={[0.098, 0.136, 0.032]} rotation={[-0.08, 0, 0]} userData={headTag}>
-              <boxGeometry args={[0.014, 0.008, 0.032]} />
-              <meshStandardMaterial color={actor.hairColor} roughness={0.75} />
+              <boxGeometry args={[0.014, 0.0075, 0.033]} />
+              <meshStandardMaterial color={actor.hairColor} roughness={0.78} />
             </mesh>
-            {/* Eyes (Sclera + Dark Iris for Clear Gaze Direction) */}
+            {/* Eyes (Sclera + Glossy Dark Iris for Clear Gaze Direction) */}
             {([-0.032, 0.032] as const).map((ez) => (
               <group key={`eye_${ez}`} position={[0.094, 0.118, ez]} userData={headTag}>
                 <mesh>
-                  <sphereGeometry args={[0.011, 8, 8]} />
-                  <meshStandardMaterial color="#f1f5f9" roughness={0.3} />
+                  <sphereGeometry args={[0.011, 10, 10]} />
+                  <meshStandardMaterial color="#f1f5f9" roughness={0.24} />
                 </mesh>
                 <mesh position={[0.0065, 0, 0]}>
-                  <sphereGeometry args={[0.0065, 8, 8]} />
-                  <meshStandardMaterial color="#0f172a" roughness={0.2} />
+                  <sphereGeometry args={[0.0065, 10, 10]} />
+                  <meshPhysicalMaterial
+                    color="#0f172a"
+                    roughness={0.14}
+                    clearcoat={0.9}
+                    clearcoatRoughness={0.12}
+                  />
                 </mesh>
               </group>
             ))}
@@ -1096,18 +1350,43 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
               castShadow
               userData={headTag}
             >
-              <coneGeometry args={[0.014, 0.036, 6]} />
-              <meshStandardMaterial color={actor.skinTone} roughness={0.6} />
+              <coneGeometry args={[0.014, 0.036, 8]} />
+              <meshPhysicalMaterial
+                color={actor.skinTone}
+                roughness={0.52}
+                sheen={0.28}
+                sheenRoughness={0.55}
+                sheenColor="#ffd6c2"
+              />
             </mesh>
-            {/* Ears */}
-            <mesh position={[-0.004, 0.108, -0.098]} scale={[0.75, 1.15, 0.6]} userData={headTag}>
-              <sphereGeometry args={[0.022, 8, 8]} />
-              <meshStandardMaterial color={actor.skinTone} roughness={0.65} />
+            {/* Subtle Mouth / Lip Contour */}
+            <mesh position={[0.091, 0.068, 0]} rotation={[0, 0, -0.06]} userData={headTag}>
+              <boxGeometry args={[0.01, 0.0065, 0.034]} />
+              <meshStandardMaterial color="#7c4a46" roughness={0.58} />
             </mesh>
-            <mesh position={[-0.004, 0.108, 0.098]} scale={[0.75, 1.15, 0.6]} userData={headTag}>
-              <sphereGeometry args={[0.022, 8, 8]} />
-              <meshStandardMaterial color={actor.skinTone} roughness={0.65} />
-            </mesh>
+            {/* Ears with Subtle Inner Contour */}
+            {([-1, 1] as const).map((side) => (
+              <group
+                key={`ear_${side}`}
+                position={[-0.004, 0.108, side * 0.098]}
+                userData={headTag}
+              >
+                <mesh scale={[0.75, 1.15, 0.6]}>
+                  <sphereGeometry args={[0.022, 10, 10]} />
+                  <meshPhysicalMaterial
+                    color={actor.skinTone}
+                    roughness={0.58}
+                    sheen={0.24}
+                    sheenRoughness={0.6}
+                    sheenColor="#ffd6c2"
+                  />
+                </mesh>
+                <mesh position={[0.003, 0, side * 0.007]} scale={[0.5, 0.72, 0.35]}>
+                  <sphereGeometry args={[0.014, 8, 8]} />
+                  <meshStandardMaterial color="#5c3a32" roughness={0.82} />
+                </mesh>
+              </group>
+            ))}
 
             {saotVisible && (
               <mesh position={[0, 0.12, 0]} userData={ignoreTag}>
@@ -1219,6 +1498,7 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
                 skinTone={actor.skinTone}
                 gloveColor={gloveColor}
                 accentColor={effectiveKit.accent}
+                gloveTexture={gloveTexture}
                 handTag={makeTag('Left Hand')}
               />
 
@@ -1333,6 +1613,7 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
                 skinTone={actor.skinTone}
                 gloveColor={gloveColor}
                 accentColor={effectiveKit.accent}
+                gloveTexture={gloveTexture}
                 handTag={makeTag('Right Hand')}
               />
 
@@ -1537,6 +1818,7 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
                 sockColor={effectiveKit.socks}
                 accentColor={effectiveKit.accent}
                 bootGeo={bootGeo}
+                soleplateGeo={soleplateGeo}
                 makeTag={makeTag}
               />
 
@@ -1703,6 +1985,7 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
                 sockColor={effectiveKit.socks}
                 accentColor={effectiveKit.accent}
                 bootGeo={bootGeo}
+                soleplateGeo={soleplateGeo}
                 makeTag={makeTag}
               />
 
