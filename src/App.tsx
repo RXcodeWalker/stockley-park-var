@@ -1,17 +1,40 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { BookOpen, Keyboard, ShieldAlert, Sparkles, X } from 'lucide-react';
 import { soundEngine } from './audio/soundEngine';
-import { AcademyModal } from './components/AcademyModal';
 import { BroadcastHud } from './components/BroadcastHud';
 import { CalibrationToolsPanel } from './components/CalibrationToolsPanel';
 import { CameraDeck } from './components/CameraDeck';
-import { CaseSelectorModal } from './components/CaseSelectorModal';
 import { DecisionConsole } from './components/DecisionConsole';
 import { FirstRunTour } from './components/FirstRunTour';
 import { HeaderBar } from './components/HeaderBar';
-import { MatchdaySummaryModal } from './components/MatchdaySummaryModal';
 import { PlaybackConsole } from './components/PlaybackConsole';
-import { VerdictReportModal } from './components/VerdictReportModal';
+
+const AcademyModal = lazy(() =>
+  import('./components/AcademyModal').then((m) => ({ default: m.AcademyModal }))
+);
+const CaseSelectorModal = lazy(() =>
+  import('./components/CaseSelectorModal').then((m) => ({
+    default: m.CaseSelectorModal,
+  }))
+);
+const MatchdaySummaryModal = lazy(() =>
+  import('./components/MatchdaySummaryModal').then((m) => ({
+    default: m.MatchdaySummaryModal,
+  }))
+);
+const VerdictReportModal = lazy(() =>
+  import('./components/VerdictReportModal').then((m) => ({
+    default: m.VerdictReportModal,
+  }))
+);
 import { ACADEMY_DRILLS, getIncidentForAcademyDrill } from './data/academyDrills';
 import { INCIDENTS, getIncidentById } from './data/incidents';
 import {
@@ -1938,76 +1961,84 @@ export const App: React.FC = () => {
 
       {/* Post-Decision Verdict & Fan Reaction Modal */}
       {verdict && verdictModalOpen && (
-        <VerdictReportModal
-          incident={incident}
-          verdict={verdict}
-          calibration={calibration}
-          career={career}
-          liveWatchTiming={liveWatchSession?.timingResult ?? null}
-          onNextIncident={handleNextIncident}
-          onNextBlitz={incident.isProcedural ? handleNextBlitz : undefined}
-          onNextLiveWatch={
-            playMode === 'live_watch' ? handleNextLiveWatch : undefined
-          }
-          onReplayIncident={handleReplayIncident}
-          onReplayStadiumReaction={handleReplayStadiumReaction}
-          onShowProofIn3D={handleShowProofIn3D}
-          onOpenCaseSelector={() => {
-            setVerdict(null);
-            setVerdictModalOpen(false);
-            setStadiumVerdict(null);
-            setProofMode(false);
-            setShowCaseSelector(true);
-          }}
-          onOpenMatchdaySummary={() => {
-            setVerdictModalOpen(false);
-            setShowMatchdaySummary(true);
-          }}
-        />
+        <Suspense fallback={null}>
+          <VerdictReportModal
+            incident={incident}
+            verdict={verdict}
+            calibration={calibration}
+            career={career}
+            liveWatchTiming={liveWatchSession?.timingResult ?? null}
+            onNextIncident={handleNextIncident}
+            onNextBlitz={incident.isProcedural ? handleNextBlitz : undefined}
+            onNextLiveWatch={
+              playMode === 'live_watch' ? handleNextLiveWatch : undefined
+            }
+            onReplayIncident={handleReplayIncident}
+            onReplayStadiumReaction={handleReplayStadiumReaction}
+            onShowProofIn3D={handleShowProofIn3D}
+            onOpenCaseSelector={() => {
+              setVerdict(null);
+              setVerdictModalOpen(false);
+              setStadiumVerdict(null);
+              setProofMode(false);
+              setShowCaseSelector(true);
+            }}
+            onOpenMatchdaySummary={() => {
+              setVerdictModalOpen(false);
+              setShowMatchdaySummary(true);
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Incident Case Selector Modal */}
       {showCaseSelector && (
-        <CaseSelectorModal
-          incidents={INCIDENTS}
-          liveWatchSequences={LIVE_WATCH_SEQUENCES}
-          currentIncidentId={incident.id}
-          career={career}
-          onSelectIncident={handleSelectIncident}
-          onStartBlitz={handleStartBlitz}
-          onStartLiveWatch={handleStartLiveWatch}
-          onOpenAcademy={() => {
-            setShowCaseSelector(false);
-            setShowAcademyModal(true);
-          }}
-          onOpenMatchdaySummary={() => {
-            setShowCaseSelector(false);
-            setShowMatchdaySummary(true);
-          }}
-          onClose={() => setShowCaseSelector(false)}
-        />
+        <Suspense fallback={null}>
+          <CaseSelectorModal
+            incidents={INCIDENTS}
+            liveWatchSequences={LIVE_WATCH_SEQUENCES}
+            currentIncidentId={incident.id}
+            career={career}
+            onSelectIncident={handleSelectIncident}
+            onStartBlitz={handleStartBlitz}
+            onStartLiveWatch={handleStartLiveWatch}
+            onOpenAcademy={() => {
+              setShowCaseSelector(false);
+              setShowAcademyModal(true);
+            }}
+            onOpenMatchdaySummary={() => {
+              setShowCaseSelector(false);
+              setShowMatchdaySummary(true);
+            }}
+            onClose={() => setShowCaseSelector(false)}
+          />
+        </Suspense>
       )}
 
       {/* VAR Academy Timed Drills Modal */}
       {showAcademyModal && (
-        <AcademyModal
-          drills={ACADEMY_DRILLS}
-          career={career}
-          activeSession={academySession}
-          onStartDrill={handleStartAcademyDrill}
-          onExitDrill={handleExitSpecialMode}
-          onClose={() => setShowAcademyModal(false)}
-        />
+        <Suspense fallback={null}>
+          <AcademyModal
+            drills={ACADEMY_DRILLS}
+            career={career}
+            activeSession={academySession}
+            onStartDrill={handleStartAcademyDrill}
+            onExitDrill={handleExitSpecialMode}
+            onClose={() => setShowAcademyModal(false)}
+          />
+        </Suspense>
       )}
 
       {/* 5-Match Matchday Weekend Summary Modal */}
       {showMatchdaySummary && (
-        <MatchdaySummaryModal
-          career={career}
-          onStartNewMatchday={handleStartNewMatchday}
-          onStartBlitz={handleStartBlitz}
-          onClose={() => setShowMatchdaySummary(false)}
-        />
+        <Suspense fallback={null}>
+          <MatchdaySummaryModal
+            career={career}
+            onStartNewMatchday={handleStartNewMatchday}
+            onStartBlitz={handleStartBlitz}
+            onClose={() => setShowMatchdaySummary(false)}
+          />
+        </Suspense>
       )}
 
       {/* 3-Step First-Run Guided Tour */}
