@@ -8,8 +8,17 @@ import React, {
 } from 'react';
 import { OrbitControls } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Bloom, EffectComposer, ToneMapping, Vignette } from '@react-three/postprocessing';
-import { ToneMappingMode } from 'postprocessing';
+import {
+  Bloom,
+  BrightnessContrast,
+  ChromaticAberration,
+  EffectComposer,
+  HueSaturation,
+  Noise,
+  ToneMapping,
+  Vignette,
+} from '@react-three/postprocessing';
+import { BlendFunction, ToneMappingMode } from 'postprocessing';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { evaluateBallState } from '../engine/poseInterpolator';
@@ -21,12 +30,14 @@ import {
 } from '../types/ui';
 import { CameraId, CameraPreset, PITCH, VarIncident } from '../types/var';
 import { BallMesh } from './BallMesh';
+import { BroadcastEnvironment } from './BroadcastEnvironment';
 import { PlayerRig } from './PlayerRig';
 import { StadiumEnvironment } from './StadiumEnvironment';
 import { TurfEffects3D } from './TurfEffects3D';
 import { VarToolsOverlay3D } from './VarToolsOverlay3D';
 
 const PITCH_PLANE = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const CHROMATIC_ABERRATION_OFFSET = new THREE.Vector2(0.00045, 0.0003);
 const CAMERA_CUT_DURATION_SEC = 0.18;
 const CANVAS_DPR: [number, number] = [1, 1.5];
 const CANVAS_CAMERA_OPTS = { fov: 38, near: 0.1, far: 450, position: [0, 18, 42] as [number, number, number] };
@@ -466,13 +477,26 @@ const BroadcastPostProcessing: React.FC = React.memo(() => {
     >
       <Bloom
         mipmapBlur
-        luminanceThreshold={1.18}
+        luminanceThreshold={1.22}
         luminanceSmoothing={0.22}
-        intensity={0.36}
-        radius={0.62}
+        intensity={0.32}
+        radius={0.6}
       />
-      <Vignette eskil={false} offset={0.24} darkness={0.36} />
+      <ChromaticAberration
+        blendFunction={BlendFunction.NORMAL}
+        offset={CHROMATIC_ABERRATION_OFFSET}
+        radialModulation
+        modulationOffset={0.42}
+      />
       <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
+      <HueSaturation hue={0} saturation={-0.075} />
+      <BrightnessContrast brightness={-0.01} contrast={0.055} />
+      <Noise
+        blendFunction={BlendFunction.SOFT_LIGHT}
+        premultiply={false}
+        opacity={0.022}
+      />
+      <Vignette eskil={false} offset={0.26} darkness={0.34} />
     </EffectComposer>
   );
 });
@@ -869,6 +893,8 @@ const VarViewportCanvasComponent: React.FC<VarViewportCanvasProps> = ({
         }}
       >
         <color attach="background" args={['#050811']} />
+
+        <BroadcastEnvironment weather={incident.weather ?? 'clear'} />
 
         <StadiumEnvironment
           incident={incident}

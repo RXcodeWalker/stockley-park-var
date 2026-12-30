@@ -10,7 +10,6 @@ import {
   StadiumVerdictState,
 } from '../types/var';
 import {
-  createContactShadowTexture,
   createGoalkeeperGloveTexture,
   createJerseyNormalMap,
   createJerseyRoughnessMap,
@@ -108,6 +107,76 @@ function mix(a: number, b: number, t: number): number {
 // ============================================================================
 
 const JERSEY_NORMAL_SCALE = new THREE.Vector2(0.32, 0.32);
+
+let sharedPelvisAOTex: THREE.CanvasTexture | null = null;
+let sharedBootAOTex: THREE.CanvasTexture | null = null;
+
+/**
+ * Soft forest-tinted ambient occlusion pool beneath a player's torso/pelvis.
+ * Dark olive-black core blends naturally into illuminated green turf without grey sticker halos.
+ */
+function getPlayerContactAOTexture(): THREE.CanvasTexture {
+  if (sharedPelvisAOTex) return sharedPelvisAOTex;
+  const size = 128;
+  const half = size * 0.5;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    const grad = ctx.createRadialGradient(half, half, 2, half, half, half);
+    grad.addColorStop(0.0, 'rgba(2, 10, 5, 0.72)');
+    grad.addColorStop(0.28, 'rgba(2, 11, 5, 0.52)');
+    grad.addColorStop(0.56, 'rgba(3, 12, 6, 0.24)');
+    grad.addColorStop(0.8, 'rgba(3, 12, 6, 0.06)');
+    grad.addColorStop(1.0, 'rgba(3, 12, 6, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  sharedPelvisAOTex = tex;
+  return tex;
+}
+
+/**
+ * Crisp elongated elliptical soleplate contact AO for planted boots & stud pockets.
+ */
+function getBootContactAOTexture(): THREE.CanvasTexture {
+  if (sharedBootAOTex) return sharedBootAOTex;
+  const size = 128;
+  const half = size * 0.5;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    // Heel pocket occlusion
+    const heelGrad = ctx.createRadialGradient(half * 0.62, half, 1, half * 0.62, half, half * 0.48);
+    heelGrad.addColorStop(0.0, 'rgba(1, 8, 4, 0.85)');
+    heelGrad.addColorStop(0.45, 'rgba(2, 10, 5, 0.42)');
+    heelGrad.addColorStop(1.0, 'rgba(2, 10, 5, 0.0)');
+    ctx.fillStyle = heelGrad;
+    ctx.fillRect(0, 0, size, size);
+
+    // Forefoot stud pocket occlusion (slightly stronger & wider)
+    const foreGrad = ctx.createRadialGradient(half * 1.24, half, 2, half * 1.24, half, half * 0.62);
+    foreGrad.addColorStop(0.0, 'rgba(1, 8, 4, 0.92)');
+    foreGrad.addColorStop(0.38, 'rgba(2, 10, 5, 0.54)');
+    foreGrad.addColorStop(0.75, 'rgba(2, 10, 5, 0.14)');
+    foreGrad.addColorStop(1.0, 'rgba(2, 10, 5, 0.0)');
+    ctx.fillStyle = foreGrad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  sharedBootAOTex = tex;
+  return tex;
+}
 
 let sharedTorsoGeo: THREE.BufferGeometry | null = null;
 let sharedUpperArmGeo: THREE.BufferGeometry | null = null;
@@ -764,7 +833,8 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
     [isOfficial, actor.number, effectiveKit.shorts, effectiveKit.accent]
   );
 
-  const contactShadowTex = useMemo(() => createContactShadowTexture(), []);
+  const pelvisAOTex = useMemo(() => getPlayerContactAOTexture(), []);
+  const bootAOTex = useMemo(() => getBootContactAOTexture(), []);
 
   const torsoGeo = useMemo(() => getAthleticTorsoGeometry(), []);
   const upperArmGeo = useMemo(() => getTaperedUpperArmGeometry(), []);
@@ -820,6 +890,9 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
   const scratchVecThigh = useMemo(() => new THREE.Vector3(), []);
   const scratchVecShin = useMemo(() => new THREE.Vector3(), []);
   const scratchVecFoot = useMemo(() => new THREE.Vector3(), []);
+  const scratchFootFwd = useMemo(() => new THREE.Vector3(), []);
+  const scratchLeftFoot = useMemo(() => ({ x: 0, z: -0.11 }), []);
+  const scratchRightFoot = useMemo(() => ({ x: 0, z: 0.11 }), []);
 
   const actorLabel = isOfficial ? actor.name : `#${actor.number} ${actor.name}`;
   const makeTag = useMemo(
@@ -976,26 +1049,19 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
       rightAnkleRef.current.rotation.set(0, 0, -j.rightAnklePitch);
     }
 
-    // Root + Left/Right Boot Contact Shadow Grounding (pinned to world y = 0.005)
+    // Grounded Soft Contact AO (Root pelvis pool + Left/Right projected soleplate decals)
     const rootPosY = pose.pos[1];
-    if (rootShadowRef.current && rootShadowMatRef.current) {
-      const jumpH = Math.max(0, rootPosY);
-      const scaleSpread = 1 + jumpH * 0.45;
-      rootShadowRef.current.position.set(0, -rootPosY + 0.004, 0);
-      rootShadowRef.current.scale.set(0.68 * scaleSpread, 0.56 * scaleSpread, 1);
-      rootShadowMatRef.current.opacity = 0.36 * Math.exp(-jumpH * 1.45);
-    }
 
     const updateBootShadow = (
       shadowMesh: THREE.Mesh | null,
       shadowMat: THREE.MeshBasicMaterial | null,
+      outPos: { x: number; z: number },
       sideZ: number,
       hipRoll: number,
       hipPitch: number,
       kneePitch: number,
       anklePitch: number
     ) => {
-      if (!shadowMesh || !shadowMat) return;
       scratchEuler.set(hipRoll, 0, hipPitch, 'ZXY');
       scratchQuatHip.setFromEuler(scratchEuler);
       scratchVecThigh.set(0, -0.42, 0).applyQuaternion(scratchQuatHip);
@@ -1006,25 +1072,38 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
 
       scratchEuler.set(0, 0, -anklePitch, 'XYZ');
       scratchQuatAnkle.setFromEuler(scratchEuler).premultiply(scratchQuatKnee);
-      scratchVecFoot.set(0.065, -0.055, 0).applyQuaternion(scratchQuatAnkle);
+      scratchVecFoot.set(0.068, -0.056, 0).applyQuaternion(scratchQuatAnkle);
+      scratchFootFwd.set(1, 0, 0).applyQuaternion(scratchQuatAnkle);
 
       const fx = scratchVecThigh.x + scratchVecShin.x + scratchVecFoot.x;
       const fy = hipY + scratchVecThigh.y + scratchVecShin.y + scratchVecFoot.y;
       const fz = sideZ + scratchVecThigh.z + scratchVecShin.z + scratchVecFoot.z;
+      outPos.x = fx;
+      outPos.z = fz;
 
+      if (!shadowMesh || !shadowMat) return;
       const clearance = Math.max(0, rootPosY + fy - 0.02);
-      shadowMesh.position.set(fx, -rootPosY + 0.005, fz);
+      const horizLen = Math.hypot(scratchFootFwd.x, scratchFootFwd.z);
+      const flatness = Math.max(0.45, Math.min(1.0, horizLen));
+      const yawZ = horizLen > 0.05 ? -Math.atan2(scratchFootFwd.z, scratchFootFwd.x) : 0;
+
+      // Crisp tight soleplate anchor when planted; smooth spread & fade as foot clears turf
+      const spread = 1 + clearance * 0.56;
+      shadowMesh.position.set(fx, -rootPosY + 0.0055, fz);
+      shadowMesh.rotation.set(-Math.PI * 0.5, 0, yawZ);
       shadowMesh.scale.set(
-        0.38 * (1 + clearance * 0.5),
-        0.24 * (1 + clearance * 0.45),
+        (0.2 + 0.2 * flatness) * spread,
+        0.21 * (1 + clearance * 0.48),
         1
       );
-      shadowMat.opacity = 0.64 * Math.exp(-clearance * 2.4);
+      const contactTightBoost = clearance < 0.045 ? 1.0 + (0.045 - clearance) * 2.8 : 1.0;
+      shadowMat.opacity = Math.min(0.84, 0.72 * contactTightBoost * Math.exp(-clearance * 2.85));
     };
 
     updateBootShadow(
       leftBootShadowRef.current,
       leftBootShadowMatRef.current,
+      scratchLeftFoot,
       -0.11,
       j.leftHipRoll,
       j.leftHipPitch,
@@ -1034,12 +1113,32 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
     updateBootShadow(
       rightBootShadowRef.current,
       rightBootShadowMatRef.current,
+      scratchRightFoot,
       0.11,
       j.rightHipRoll,
       j.rightHipPitch,
       j.rightKneePitch,
       j.rightAnklePitch
     );
+
+    if (rootShadowRef.current && rootShadowMatRef.current) {
+      const jumpH = Math.max(0, rootPosY);
+      const crouchFactor = Math.max(0, Math.min(1, (0.92 - hipY) / 0.55));
+      const midFootX = (scratchLeftFoot.x + scratchRightFoot.x) * 0.5;
+      const midFootZ = (scratchLeftFoot.z + scratchRightFoot.z) * 0.5;
+      // Blend pelvis projection with foot midpoint & torso lean for lunges, headers & dives
+      const comX = midFootX * 0.42 + Math.sin(j.torsoPitch) * 0.22;
+      const comZ = midFootZ * 0.42 + Math.sin(j.torsoRoll) * 0.2;
+      const spreadX = (0.72 + crouchFactor * 0.14) * (1 + jumpH * 0.42);
+      const spreadZ = (0.58 + crouchFactor * 0.1) * (1 + jumpH * 0.42);
+      rootShadowRef.current.position.set(comX, -rootPosY + 0.004, comZ);
+      rootShadowRef.current.scale.set(spreadX, spreadZ, 1);
+      const crouchOcclusion = 1 + crouchFactor * 0.38;
+      rootShadowMatRef.current.opacity = Math.min(
+        0.58,
+        0.38 * crouchOcclusion * Math.exp(-jumpH * 1.55)
+      );
+    }
 
     if (ringRef.current && ringRef.current.visible) {
       const pulse = 1 + Math.sin(clock.getElapsedTime() * 3.5) * 0.05;
@@ -1054,50 +1153,62 @@ export const PlayerRig: React.FC<PlayerRigProps> = ({
 
   return (
     <group ref={rootRef} name={`actor_${actor.id}`}>
-      {/* Grounding Contact Shadows (Root + Left/Right Boot Discs at y = 0.005) */}
+      {/* Grounded Soft Turf Contact AO (Root Pelvis Pool + Elongated Left/Right Boot Decals) */}
       <mesh
         ref={rootShadowRef}
         position={[0, 0.004, 0]}
         rotation={[-Math.PI * 0.5, 0, 0]}
+        renderOrder={1}
         userData={ignoreTag}
       >
         <planeGeometry args={[1, 1]} />
         <meshBasicMaterial
           ref={rootShadowMatRef}
-          map={contactShadowTex}
+          map={pelvisAOTex}
           transparent
-          opacity={0.36}
+          opacity={0.38}
           depthWrite={false}
+          polygonOffset
+          polygonOffsetFactor={-1}
+          polygonOffsetUnits={-2}
         />
       </mesh>
       <mesh
         ref={leftBootShadowRef}
-        position={[0.06, 0.005, -0.11]}
+        position={[0.06, 0.0055, -0.11]}
         rotation={[-Math.PI * 0.5, 0, 0]}
+        renderOrder={2}
         userData={ignoreTag}
       >
         <planeGeometry args={[1, 1]} />
         <meshBasicMaterial
           ref={leftBootShadowMatRef}
-          map={contactShadowTex}
+          map={bootAOTex}
           transparent
-          opacity={0.64}
+          opacity={0.72}
           depthWrite={false}
+          polygonOffset
+          polygonOffsetFactor={-2}
+          polygonOffsetUnits={-4}
         />
       </mesh>
       <mesh
         ref={rightBootShadowRef}
-        position={[0.06, 0.005, 0.11]}
+        position={[0.06, 0.0055, 0.11]}
         rotation={[-Math.PI * 0.5, 0, 0]}
+        renderOrder={2}
         userData={ignoreTag}
       >
         <planeGeometry args={[1, 1]} />
         <meshBasicMaterial
           ref={rightBootShadowMatRef}
-          map={contactShadowTex}
+          map={bootAOTex}
           transparent
-          opacity={0.64}
+          opacity={0.72}
           depthWrite={false}
+          polygonOffset
+          polygonOffsetFactor={-2}
+          polygonOffsetUnits={-4}
         />
       </mesh>
 
