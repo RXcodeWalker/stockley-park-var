@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Award,
   BadgeCheck,
+  Box,
   Calendar,
   CheckCircle2,
   Eye,
@@ -125,6 +126,7 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
   onNextLiveWatch,
   onReplayIncident,
   onReplayStadiumReaction,
+  onShowProofIn3D,
   onOpenCaseSelector,
   onOpenMatchdaySummary,
 }) => {
@@ -846,6 +848,17 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
               <RotateCcw className="w-3.5 h-3.5" />
               <span>REPLAY INCIDENT</span>
             </button>
+
+            {onShowProofIn3D && (
+              <button
+                type="button"
+                onClick={onShowProofIn3D}
+                className="h-9 px-3.5 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/75 text-emerald-200 rounded-sm font-mono text-xs font-extrabold tracking-wide flex items-center gap-1.5 shadow-[0_0_16px_rgba(16,185,129,0.22)] transition-all"
+              >
+                <Box className="w-3.5 h-3.5 text-emerald-300" />
+                <span>SHOW PROOF IN 3D</span>
+              </button>
+            )}
 
             {onReplayStadiumReaction && (
               <button

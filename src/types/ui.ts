@@ -111,6 +111,7 @@ export interface VarViewportCanvasProps {
   freeOrbit?: boolean;
   onToggleFreeOrbit?: () => void;
   gltReplayActive?: boolean;
+  showGroundTruth?: boolean;
   smoothCameraCut?: boolean;
 }
 
@@ -161,6 +162,7 @@ export interface BroadcastHudProps {
   liveWatchSession?: LiveWatchSessionState | null;
   academySession?: AcademySessionState | null;
   commsDismissed?: boolean;
+  proofMode?: boolean;
   onSelectCamera: (camId: CameraId) => void;
   onFocusPaneCamera?: (camId: CameraId) => void;
   onSelectViewMode: (mode: ViewMode) => void;
@@ -177,6 +179,9 @@ export interface BroadcastHudProps {
   onJumpToKeyFrame?: () => void;
   onStopPlayLiveWatch?: () => void;
   onSkipVerdictPreview?: () => void;
+  onReopenVerdictReport?: () => void;
+  onNextIncidentFromProof?: () => void;
+  onCloseProofMode?: () => void;
 }
 
 export interface CameraDeckProps {
@@ -265,6 +270,7 @@ export interface VerdictReportModalProps {
   onNextLiveWatch?: () => void;
   onReplayIncident: () => void;
   onReplayStadiumReaction?: () => void;
+  onShowProofIn3D?: () => void;
   onOpenCaseSelector: () => void;
   onOpenMatchdaySummary?: () => void;
 }

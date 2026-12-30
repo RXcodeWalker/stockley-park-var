@@ -298,6 +298,7 @@ export const App: React.FC = () => {
   const [verdict, setVerdict] = useState<EvaluatedVerdict | null>(null);
   const [verdictModalOpen, setVerdictModalOpen] = useState<boolean>(false);
   const [stadiumVerdict, setStadiumVerdict] = useState<StadiumVerdictState | null>(null);
+  const [proofMode, setProofMode] = useState<boolean>(false);
   const verdictRevealTimerRef = useRef<number | null>(null);
 
   const [showCaseSelector, setShowCaseSelector] = useState(false);
@@ -426,6 +427,7 @@ export const App: React.FC = () => {
       setVerdict(null);
       setVerdictModalOpen(false);
       setStadiumVerdict(null);
+      setProofMode(false);
     },
     [clearVerdictRevealTimer, clearAcademyAdvanceTimer]
   );
@@ -1156,6 +1158,7 @@ export const App: React.FC = () => {
     (ruling: RulingOption) => {
       clearVerdictRevealTimer();
       clearAcademyAdvanceTimer();
+      setProofMode(false);
       if (playbackRef.current.isPlaying) {
         playbackRef.current.isPlaying = false;
         setIsPlaying(false);
@@ -1407,6 +1410,48 @@ export const App: React.FC = () => {
     }, 2400);
   }, [verdict, incident, clearVerdictRevealTimer]);
 
+  const handleShowProofIn3D = useCallback(() => {
+    clearVerdictRevealTimer();
+    setVerdictModalOpen(false);
+    setStadiumVerdict(null);
+    setProofMode(true);
+
+    const targetFrame =
+      incident.groundTruth.kickFrame ??
+      incident.groundTruth.contactFrame ??
+      incident.groundTruth.gltTruth?.keyFrame ??
+      incident.defaultFrame;
+    seekToFrame(targetFrame, true);
+
+    const recommendedCam =
+      incident.cameras.find((c) => c.recommended) ??
+      incident.cameras.find((c) =>
+        incident.groundTruth.keyCameraIds.includes(c.id)
+      ) ??
+      incident.cameras[1] ??
+      incident.cameras[0];
+
+    if (recommendedCam) {
+      setFreeOrbit(false);
+      setActiveCameraId(recommendedCam.id);
+      setViewMode('single');
+      setZoomState({ zoom: 1.0, panX: 0, panY: 0 });
+    }
+    setActiveTool('inspect');
+    soundEngine.playCameraCut();
+  }, [clearVerdictRevealTimer, incident, seekToFrame]);
+
+  const handleReopenVerdictReport = useCallback(() => {
+    setProofMode(false);
+    setVerdictModalOpen(true);
+    soundEngine.playRadioBeep();
+  }, []);
+
+  const handleCloseProofMode = useCallback(() => {
+    setProofMode(false);
+    soundEngine.playRadioBeep();
+  }, []);
+
   const handleNextIncident = useCallback(() => {
     if (playMode === 'live_watch') {
       handleNextLiveWatch();
@@ -1579,6 +1624,8 @@ export const App: React.FC = () => {
           setShowMatchdaySummary(false);
         } else if (showCaseSelector) {
           setShowCaseSelector(false);
+        } else if (proofMode) {
+          setProofMode(false);
         } else if (freeOrbit) {
           setFreeOrbit(false);
         } else if (cinemaMode) {
@@ -1589,7 +1636,7 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (verdict || stadiumVerdict || anyModalOpen) return;
+      if ((verdict && !proofMode) || stadiumVerdict || anyModalOpen) return;
 
       const lower = e.key.toLowerCase();
       if (liveWatchWatching) {
@@ -1651,6 +1698,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     verdict,
+    proofMode,
     stadiumVerdict,
     anyModalOpen,
     showTour,
@@ -1747,6 +1795,7 @@ export const App: React.FC = () => {
               freeOrbit={freeOrbit}
               onToggleFreeOrbit={handleToggleFreeOrbit}
               gltReplayActive={Boolean(calibration.gltReplayActive)}
+              showGroundTruth={proofMode && Boolean(verdict)}
               smoothCameraCut={true}
             />
 
@@ -1774,6 +1823,7 @@ export const App: React.FC = () => {
               liveWatchSession={liveWatchSession}
               academySession={academySession}
               commsDismissed={commsDismissed}
+              proofMode={proofMode && Boolean(verdict)}
               onSelectCamera={handleSelectCamera}
               onFocusPaneCamera={handleFocusPaneCamera}
               onSelectViewMode={handleToggleViewMode}
@@ -1792,6 +1842,9 @@ export const App: React.FC = () => {
               onSkipVerdictPreview={
                 verdict ? handleSkipVerdictPreview : undefined
               }
+              onReopenVerdictReport={handleReopenVerdictReport}
+              onNextIncidentFromProof={handleNextIncident}
+              onCloseProofMode={handleCloseProofMode}
             />
           </div>
 
@@ -1898,10 +1951,12 @@ export const App: React.FC = () => {
           }
           onReplayIncident={handleReplayIncident}
           onReplayStadiumReaction={handleReplayStadiumReaction}
+          onShowProofIn3D={handleShowProofIn3D}
           onOpenCaseSelector={() => {
             setVerdict(null);
             setVerdictModalOpen(false);
             setStadiumVerdict(null);
+            setProofMode(false);
             setShowCaseSelector(true);
           }}
           onOpenMatchdaySummary={() => {

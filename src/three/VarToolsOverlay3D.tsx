@@ -10,6 +10,7 @@ export interface VarToolsOverlay3DProps {
   activeTool: ActiveVarTool;
   hoverWorldPos: [number, number, number] | null;
   gltReplayActive?: boolean;
+  showGroundTruth?: boolean;
 }
 
 const OffsideLineAssembly: React.FC<{
@@ -310,9 +311,11 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
   activeTool,
   hoverWorldPos,
   gltReplayActive = false,
+  showGroundTruth = false,
 }) => {
   const pulseGroupRef = useRef<THREE.Group>(null);
   const hoverRingRef = useRef<THREE.Mesh>(null);
+  const gtRingRef = useRef<THREE.Mesh>(null);
 
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
@@ -328,6 +331,10 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
       const hs = 1 + Math.sin(t * 6.0) * 0.1;
       hoverRingRef.current.scale.set(hs, hs, 1);
     }
+    if (gtRingRef.current) {
+      const gs = 1 + Math.sin(t * 3.6) * 0.12;
+      gtRingRef.current.scale.set(gs, gs, 1);
+    }
   });
 
   const defX = calibration.defenderLineX;
@@ -338,10 +345,22 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
   const isManualOffside = hasBothManualLines ? attX > defX : false;
 
   const saotTruth = calibration.saotEnabled ? incident.groundTruth.offsideTruth : undefined;
+  const officialOffsideTruth = showGroundTruth ? incident.groundTruth.offsideTruth : undefined;
+  const officialSpatialTruth = showGroundTruth ? incident.groundTruth.spatialTruth : undefined;
   const gltTruth =
-    gltReplayActive || calibration.gltReplayActive
+    gltReplayActive || calibration.gltReplayActive || showGroundTruth
       ? incident.groundTruth.gltTruth
       : undefined;
+
+  const dashedZOffsets = useMemo(() => {
+    const segments: number[] = [];
+    const step = 1.6;
+    const halfW = PITCH.WIDTH * 0.5;
+    for (let z = -halfW + 0.8; z <= halfW - 0.8; z += step) {
+      segments.push(z);
+    }
+    return segments;
+  }, []);
 
   const hoverColor =
     activeTool === 'offside_defender'
@@ -466,7 +485,7 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
             </mesh>
           </group>
 
-          {/* SAOT Ground Margin Fill */}
+      {/* SAOT Ground Margin Fill */}
           <mesh
             position={[(saotTruth.defenderLineX + saotTruth.attackerLineX) * 0.5, 0.011, 0]}
             rotation={[-Math.PI * 0.5, 0, 0]}
@@ -482,6 +501,173 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
               transparent
               opacity={0.18}
               depthWrite={false}
+            />
+          </mesh>
+        </group>
+      )}
+
+      {/* Official Ground-Truth Offside Lines (Proof Mode Only — Emerald DEF / Gold ATT Dashed) */}
+      {officialOffsideTruth && (
+        <group name="official_ground_truth_offside">
+          {/* Official Defender Line (Emerald) */}
+          <group position={[officialOffsideTruth.defenderLineX, 0, 0]}>
+            <mesh position={[0, 1.05, 0]} rotation={[0, Math.PI * 0.5, 0]}>
+              <planeGeometry args={[PITCH.WIDTH, 2.1]} />
+              <meshBasicMaterial
+                color="#10b981"
+                transparent
+                opacity={0.11}
+                side={THREE.DoubleSide}
+                depthWrite={false}
+              />
+            </mesh>
+            {dashedZOffsets.map((z) => (
+              <mesh key={`gt_def_${z}`} position={[0, 0.022, z]}>
+                <boxGeometry args={[0.042, 0.01, 0.92]} />
+                <meshStandardMaterial
+                  color="#34d399"
+                  emissive="#10b981"
+                  emissiveIntensity={2.35}
+                  toneMapped={false}
+                />
+              </mesh>
+            ))}
+            <mesh position={[0, 2.1, 0]}>
+              <boxGeometry args={[0.026, 0.014, PITCH.WIDTH]} />
+              <meshStandardMaterial
+                color="#34d399"
+                emissive="#10b981"
+                emissiveIntensity={2.0}
+                toneMapped={false}
+              />
+            </mesh>
+          </group>
+
+          {/* Official Attacker Line (Gold) */}
+          <group position={[officialOffsideTruth.attackerLineX, 0, 0]}>
+            <mesh position={[0, 1.05, 0]} rotation={[0, Math.PI * 0.5, 0]}>
+              <planeGeometry args={[PITCH.WIDTH, 2.1]} />
+              <meshBasicMaterial
+                color="#fbbf24"
+                transparent
+                opacity={0.11}
+                side={THREE.DoubleSide}
+                depthWrite={false}
+              />
+            </mesh>
+            {dashedZOffsets.map((z) => (
+              <mesh key={`gt_att_${z}`} position={[0, 0.022, z]}>
+                <boxGeometry args={[0.042, 0.01, 0.92]} />
+                <meshStandardMaterial
+                  color="#fde047"
+                  emissive="#f59e0b"
+                  emissiveIntensity={2.35}
+                  toneMapped={false}
+                />
+              </mesh>
+            ))}
+            <mesh position={[0, 2.1, 0]}>
+              <boxGeometry args={[0.026, 0.014, PITCH.WIDTH]} />
+              <meshStandardMaterial
+                color="#fde047"
+                emissive="#f59e0b"
+                emissiveIntensity={2.0}
+                toneMapped={false}
+              />
+            </mesh>
+          </group>
+
+          {/* Official Margin Ground Strip */}
+          <mesh
+            position={[
+              (officialOffsideTruth.defenderLineX + officialOffsideTruth.attackerLineX) * 0.5,
+              0.015,
+              0,
+            ]}
+            rotation={[-Math.PI * 0.5, 0, 0]}
+          >
+            <planeGeometry
+              args={[
+                Math.max(
+                  0.02,
+                  Math.abs(
+                    officialOffsideTruth.attackerLineX - officialOffsideTruth.defenderLineX
+                  )
+                ),
+                PITCH.WIDTH,
+              ]}
+            />
+            <meshBasicMaterial
+              color={officialOffsideTruth.isOffside ? '#fbbf24' : '#10b981'}
+              transparent
+              opacity={0.22}
+              depthWrite={false}
+            />
+          </mesh>
+        </group>
+      )}
+
+      {/* Official Ground-Truth Spatial / Contact Focus Marker (Proof Mode Only) */}
+      {officialSpatialTruth?.focusPoint && (
+        <group name="official_ground_truth_spatial" position={officialSpatialTruth.focusPoint}>
+          <mesh>
+            <sphereGeometry args={[0.072, 16, 16]} />
+            <meshStandardMaterial
+              color="#ecfdf5"
+              emissive="#10b981"
+              emissiveIntensity={2.5}
+              toneMapped={false}
+            />
+          </mesh>
+          <mesh
+            position={[
+              0,
+              Math.max(0.02, 1.35 - officialSpatialTruth.focusPoint[1]) * 0.5,
+              0,
+            ]}
+          >
+            <cylinderGeometry
+              args={[
+                0.014,
+                0.014,
+                Math.max(0.35, 1.35 - officialSpatialTruth.focusPoint[1]),
+                10,
+              ]}
+            />
+            <meshStandardMaterial
+              color="#34d399"
+              emissive="#10b981"
+              emissiveIntensity={2.1}
+              toneMapped={false}
+            />
+          </mesh>
+          <mesh
+            ref={gtRingRef}
+            position={[0, -officialSpatialTruth.focusPoint[1] + 0.024, 0]}
+            rotation={[-Math.PI * 0.5, 0, 0]}
+          >
+            <ringGeometry args={[0.24, 0.34, 36]} />
+            <meshStandardMaterial
+              color="#10b981"
+              emissive="#10b981"
+              emissiveIntensity={2.2}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+              toneMapped={false}
+            />
+          </mesh>
+          <mesh
+            position={[0, -officialSpatialTruth.focusPoint[1] + 0.022, 0]}
+            rotation={[-Math.PI * 0.5, 0, 0]}
+          >
+            <ringGeometry args={[0.42, 0.47, 36]} />
+            <meshStandardMaterial
+              color="#fbbf24"
+              emissive="#f59e0b"
+              emissiveIntensity={1.9}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+              toneMapped={false}
             />
           </mesh>
         </group>

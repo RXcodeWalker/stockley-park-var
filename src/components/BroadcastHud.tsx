@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Aperture,
   ArrowRight,
+  Box,
   Crosshair,
   Expand,
   Focus,
@@ -197,6 +198,7 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
   liveWatchSession,
   academySession,
   commsDismissed,
+  proofMode = false,
   onSelectCamera,
   onFocusPaneCamera,
   onSelectViewMode,
@@ -209,6 +211,9 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
   onToggleCommsDismissed,
   onStopPlayLiveWatch,
   onSkipVerdictPreview,
+  onReopenVerdictReport,
+  onNextIncidentFromProof,
+  onCloseProofMode,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const loupeCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -715,16 +720,27 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {!isLiveWatchWatching && (
-                <div className="flex items-center gap-1.5 px-2 py-0.5 bg-[#06080d]/90 border border-[#ffb300]/60 rounded-sm shadow-md backdrop-blur-sm">
+              {proofMode ? (
+                <div className="flex items-center gap-1.5 px-2 py-0.5 bg-emerald-950/90 border border-emerald-400/70 rounded-sm shadow-md backdrop-blur-sm">
                   <span className="relative flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-[#ffb300]" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
                   </span>
-                  <span className="font-mono text-[10px] font-bold tracking-widest text-[#ffb300]">
-                    {isPro ? 'VAR CHECK IN PROGRESS' : 'VAR CHECK'}
+                  <span className="font-mono text-[10px] font-bold tracking-widest text-emerald-300">
+                    OFFICIAL PROOF
                   </span>
                 </div>
+              ) : (
+                !isLiveWatchWatching && (
+                  <div className="flex items-center gap-1.5 px-2 py-0.5 bg-[#06080d]/90 border border-[#ffb300]/60 rounded-sm shadow-md backdrop-blur-sm">
+                    <span className="relative flex h-2 w-2">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-[#ffb300]" />
+                    </span>
+                    <span className="font-mono text-[10px] font-bold tracking-widest text-[#ffb300]">
+                      {isPro ? 'VAR CHECK IN PROGRESS' : 'VAR CHECK'}
+                    </span>
+                  </div>
+                )
               )}
 
               <div className="px-2 py-0.5 bg-[#0d121c]/90 border border-[#1f2b3e] rounded-sm font-mono text-[10px] font-semibold text-slate-200 backdrop-blur-sm">
@@ -846,12 +862,109 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
           </div>
         </div>
 
-        {/* CENTER STRIP BELOW TOP ROW: ACADEMY DRILL / LIVE WATCH / 360 FREE ORBIT / GUIDED CALIBRATION PROMPT */}
-        {(academySession?.active ||
+        {/* CENTER STRIP BELOW TOP ROW: PROOF MODE / ACADEMY DRILL / LIVE WATCH / 360 FREE ORBIT / GUIDED CALIBRATION PROMPT */}
+        {(proofMode ||
+          academySession?.active ||
           isLiveWatchWatching ||
           freeOrbit ||
           toolAccent.prompt) && (
           <div className="flex flex-col items-center gap-1 w-full">
+            {proofMode && (() => {
+              const gt = incident.groundTruth;
+              const ot = gt.offsideTruth;
+              const glt = gt.gltTruth;
+              const proofFrame =
+                gt.kickFrame ?? gt.contactFrame ?? glt?.keyFrame ?? currentFrame;
+              const hasUserLines =
+                calibration.defenderLineX !== null ||
+                calibration.attackerLineX !== null;
+              return (
+                <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 bg-[#06080d]/94 border border-emerald-400/70 rounded-sm shadow-[0_8px_28px_rgba(0,0,0,0.85)] backdrop-blur-md max-w-full">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Box className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    <span className="font-mono text-[10px] font-extrabold tracking-wider text-emerald-200 uppercase whitespace-nowrap">
+                      OFFICIAL GROUND-TRUTH EVIDENCE
+                    </span>
+                    <span className="px-1.5 py-[1px] bg-[#141c2b] border border-[#1f2b3e] rounded-[2px] font-mono text-[9px] font-bold text-cyan-300 tabular-nums shrink-0">
+                      F{proofFrame}
+                    </span>
+                    {ot && (
+                      <span
+                        className={`px-1.5 py-[1px] rounded-[2px] font-mono text-[9px] font-extrabold tabular-nums shrink-0 ${
+                          ot.isOffside
+                            ? 'bg-amber-500/20 border border-amber-400/60 text-amber-200'
+                            : 'bg-emerald-500/20 border border-emerald-400/60 text-emerald-200'
+                        }`}
+                      >
+                        {ot.marginCm > 0 ? '+' : ''}
+                        {ot.marginCm.toFixed(1)}cm {ot.isOffside ? 'OFFSIDE' : 'ONSIDE'}
+                      </span>
+                    )}
+                    {!ot && glt && (
+                      <span
+                        className={`px-1.5 py-[1px] rounded-[2px] font-mono text-[9px] font-extrabold tabular-nums shrink-0 ${
+                          glt.isGoal
+                            ? 'bg-emerald-500/20 border border-emerald-400/60 text-emerald-200'
+                            : 'bg-rose-500/20 border border-rose-400/60 text-rose-200'
+                        }`}
+                      >
+                        {glt.marginMm > 0 ? '+' : ''}
+                        {glt.marginMm.toFixed(1)}mm {glt.isGoal ? 'GOAL' : 'NO GOAL'}
+                      </span>
+                    )}
+                    {!ot && !glt && gt.spatialTruth && (
+                      <span className="px-1.5 py-[1px] bg-emerald-500/15 border border-emerald-400/50 rounded-[2px] font-mono text-[9px] font-bold text-emerald-100 shrink-0">
+                        {gt.spatialTruth.measuredValue}
+                      </span>
+                    )}
+                  </div>
+
+                  {ot && (
+                    <span className="hidden xl:inline font-mono text-[9px] text-slate-300 whitespace-nowrap">
+                      <span className="text-emerald-300 font-bold">OFFICIAL</span>: Dashed Emerald/Gold
+                      {hasUserLines && (
+                        <>
+                          {' '}· <span className="text-cyan-300 font-bold">YOURS</span>: Solid Blue/Red
+                        </>
+                      )}
+                    </span>
+                  )}
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onReopenVerdictReport && (
+                      <button
+                        type="button"
+                        onClick={onReopenVerdictReport}
+                        className="px-2 py-0.5 bg-[#141c2b] hover:bg-cyan-500/20 border border-cyan-500/50 text-cyan-200 rounded-[2px] font-mono text-[9px] font-extrabold tracking-wider uppercase transition-colors"
+                      >
+                        Reopen Report
+                      </button>
+                    )}
+                    {onNextIncidentFromProof && (
+                      <button
+                        type="button"
+                        onClick={onNextIncidentFromProof}
+                        className="px-2 py-0.5 bg-cyan-500/25 hover:bg-cyan-500/35 border border-cyan-300/70 text-cyan-100 rounded-[2px] font-mono text-[9px] font-extrabold tracking-wider uppercase flex items-center gap-1 transition-colors"
+                      >
+                        <span>Next Case</span>
+                        <ArrowRight className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                    {onCloseProofMode && (
+                      <button
+                        type="button"
+                        onClick={onCloseProofMode}
+                        title="Close Proof Overlay"
+                        aria-label="Close Proof"
+                        className="p-0.5 bg-[#141c2b] hover:bg-slate-700 border border-[#1f2b3e] hover:border-slate-400 text-slate-300 hover:text-white rounded-[2px] transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
             {academySession?.active && (
               <div className="flex items-center gap-2 px-3 py-1 bg-[#06080d]/92 border border-amber-400/65 rounded-sm shadow-lg backdrop-blur-md">
                 <Timer className="w-3.5 h-3.5 text-[#ffb300] shrink-0" />

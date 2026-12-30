@@ -537,6 +537,7 @@ const VarViewportCanvasComponent: React.FC<VarViewportCanvasProps> = ({
   freeOrbit = false,
   onToggleFreeOrbit,
   gltReplayActive = false,
+  showGroundTruth = false,
   smoothCameraCut = true,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -876,6 +877,7 @@ const VarViewportCanvasComponent: React.FC<VarViewportCanvasProps> = ({
           activeTool={activeTool}
           hoverWorldPos={hoverWorldPos}
           gltReplayActive={Boolean(gltReplayActive || calibration.gltReplayActive)}
+          showGroundTruth={Boolean(showGroundTruth)}
         />
 
         <InteractionBridge actorsGroupRef={actorsGroupRef} raycastFnRef={raycastFnRef} />
@@ -928,6 +930,7 @@ export const VarViewportCanvas = React.memo(
     prev.timelineEvents === next.timelineEvents &&
     prev.freeOrbit === next.freeOrbit &&
     prev.gltReplayActive === next.gltReplayActive &&
+    prev.showGroundTruth === next.showGroundTruth &&
     prev.smoothCameraCut === next.smoothCameraCut &&
     prev.onSelectCamera === next.onSelectCamera &&
     prev.onFocusPaneCamera === next.onFocusPaneCamera &&
