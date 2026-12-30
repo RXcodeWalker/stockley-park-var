@@ -69,7 +69,7 @@ interface CornerFlagBufferData {
 const FLASH_COUNT = 148;
 const MIST_MAX_COUNT = 400;
 const RAIN_STREAK_COUNT = 460;
-const GRASS_BLADE_COUNT = 3800;
+const GRASS_TUFT_COUNT = 16000;
 
 // Bowl geometry constants — straight stands + 4 seamless 90° corner quadrants
 const BOWL_CORNER_X = 46.5;
@@ -607,34 +607,241 @@ function buildRoofTrussMatrices(): THREE.Matrix4[] {
 }
 
 // ============================================================================
-// Tapered 3D Grass Blade Geometry (Zero CastShadow, GPU Wind Sway)
+// Curved Multi-Blade 3D Grass Tuft Geometry (Custom ShaderMaterial, GPU Wind)
 // ============================================================================
 
-function createTaperedGrassBladeGeometry(): THREE.BufferGeometry {
-  // 2-segment tapered blade curved subtly forward; pivot strictly at y = 0
-  const positions = new Float32Array([
-    // Lower quad
-    -0.011, 0.0, 0.0,
-    0.011, 0.0, 0.0,
-    0.007, 0.032, 0.004,
-    -0.007, 0.032, 0.004,
-    // Upper tip triangle
-    0.0, 0.062, 0.014,
-  ]);
-  const normals = new Float32Array([
-    0, 0.2, 0.98,
-    0, 0.2, 0.98,
-    0, 0.35, 0.94,
-    0, 0.35, 0.94,
-    0, 0.55, 0.83,
-  ]);
-  const indices = [0, 1, 2, 0, 2, 3, 3, 2, 4];
+function createGrassTuftGeometry(): THREE.BufferGeometry {
+  // 3 fanned curved tapered blades per tuft (5 verts, 3 tris per blade = 15 verts, 9 tris / tuft)
+  const bladeConfigs = [
+    { yaw: 0.0, offsetR: 0.014, width: 0.013, height: 0.072, arch: 0.022, seed: 0.13 },
+    { yaw: 2.094, offsetR: 0.016, width: 0.012, height: 0.062, arch: 0.026, seed: 0.57 },
+    { yaw: 4.189, offsetR: 0.013, width: 0.014, height: 0.081, arch: 0.019, seed: 0.89 },
+  ];
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const bladeHeights: number[] = [];
+  const bladeSeeds: number[] = [];
+  const indices: number[] = [];
+
+  const tmp = new THREE.Vector3();
+
+  bladeConfigs.forEach((cfg, bIdx) => {
+    const cy = Math.cos(cfg.yaw);
+    const sy = Math.sin(cfg.yaw);
+    const ox = sy * cfg.offsetR;
+    const oz = cy * cfg.offsetR;
+    const hw = cfg.width * 0.5;
+    const midW = hw * 0.62;
+    const midH = cfg.height * 0.48;
+    const midArch = cfg.arch * 0.28;
+
+    // Local blade points: base L, base R, mid R, mid L, tip
+    const localVerts: Array<[number, number, number, number]> = [
+      [-hw, 0.0, 0.0, 0.0],
+      [hw, 0.0, 0.0, 0.0],
+      [midW, midH, midArch, 0.48],
+      [-midW, midH, midArch, 0.48],
+      [0.0, cfg.height, cfg.arch, 1.0],
+    ];
+
+    const localNorms: Array<[number, number, number]> = [
+      [0.0, 0.25, 0.97],
+      [0.0, 0.25, 0.97],
+      [0.0, 0.42, 0.91],
+      [0.0, 0.42, 0.91],
+      [0.0, 0.62, 0.78],
+    ];
+
+    const baseVertIndex = bIdx * 5;
+    for (let v = 0; v < 5; v++) {
+      const [lx, ly, lz, hNorm] = localVerts[v];
+      // Rotate blade around Y axis
+      const wx = ox + lx * cy + lz * sy;
+      const wz = oz - lx * sy + lz * cy;
+      positions.push(wx, ly, wz);
+
+      const [lnx, lny, lnz] = localNorms[v];
+      tmp.set(lnx * cy + lnz * sy, lny, -lnx * sy + lnz * cy).normalize();
+      normals.push(tmp.x, tmp.y, tmp.z);
+
+      bladeHeights.push(hNorm);
+      bladeSeeds.push(cfg.seed);
+    }
+
+    indices.push(
+      baseVertIndex + 0, baseVertIndex + 1, baseVertIndex + 2,
+      baseVertIndex + 0, baseVertIndex + 2, baseVertIndex + 3,
+      baseVertIndex + 3, baseVertIndex + 2, baseVertIndex + 4
+    );
+  });
 
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('aBladeH', new THREE.Float32BufferAttribute(bladeHeights, 1));
+  geo.setAttribute('aBladeSeed', new THREE.Float32BufferAttribute(bladeSeeds, 1));
   geo.setIndex(indices);
   return geo;
+}
+
+const GRASS_TUFT_VERTEX_SHADER = /* glsl */ `
+  attribute float aBladeH;
+  attribute float aBladeSeed;
+  attribute vec4 aTuftData; // x: mowStripe (0/1), y: wear (0..1), z: phase, w: heightScale
+  attribute vec3 aTuftTint;
+
+  uniform float uTime;
+  uniform float uWetness;
+  uniform vec3 uFocusCenter;
+  uniform float uFadeNear;
+  uniform float uFadeFar;
+
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
+  varying float vBladeH;
+  varying float vMowStripe;
+  varying float vWear;
+  varying vec3 vTint;
+  varying float vBladeSeed;
+  varying float vDistFade;
+
+  void main() {
+    vec3 instRoot = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+    float distToFocus = length(instRoot.xz - uFocusCenter.xz);
+    float distFade = 1.0 - smoothstep(uFadeNear, uFadeFar, distToFocus);
+
+    vec3 localPos = position;
+    // Scale blade height smoothly to 0 in outer ring so tufts dissolve seamlessly into PBR pitch
+    localPos.y *= max(0.0, aTuftData.w * distFade);
+    localPos.xz *= mix(0.65, 1.0, distFade);
+
+    vec4 worldPosition = instanceMatrix * vec4(localPos, 1.0);
+
+    // Layered GPU wind sway (roots stay pinned at y = 0)
+    float hBend = aBladeH * aBladeH * distFade;
+    float gustWave = sin(uTime * 1.9 + instRoot.x * 0.28 + instRoot.z * 0.22 + aTuftData.z * 0.6);
+    float flutter = sin(uTime * 4.4 + instRoot.x * 1.15 - instRoot.z * 0.85 + aBladeSeed * 6.2831);
+    float crossWave = cos(uTime * 1.45 + instRoot.z * 0.36 - instRoot.x * 0.18 + aTuftData.z);
+    float windAmp = mix(0.018, 0.028, uWetness * 0.5);
+
+    worldPosition.x += (gustWave * 0.68 + flutter * 0.32) * windAmp * hBend;
+    worldPosition.z += crossWave * (windAmp * 0.65) * hBend;
+
+    vec3 worldN = normalize(mat3(instanceMatrix) * normal);
+    // Subtle directional mow lean matching pitch plane normal map
+    float mowDir = aTuftData.x > 0.5 ? 0.18 : -0.18;
+    worldN = normalize(worldN + vec3(mowDir * 0.45, 0.32, 0.0));
+
+    vWorldPos = worldPosition.xyz;
+    vWorldNormal = worldN;
+    vBladeH = aBladeH;
+    vMowStripe = aTuftData.x;
+    vWear = aTuftData.y;
+    vTint = aTuftTint;
+    vBladeSeed = aBladeSeed;
+    vDistFade = distFade;
+
+    gl_Position = projectionMatrix * viewMatrix * worldPosition;
+  }
+`;
+
+const GRASS_TUFT_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uWetness;
+  uniform vec3 uKeyLightDir;
+  uniform vec3 uFillLightDir;
+  uniform vec3 uFogColor;
+  uniform float uFogDensity;
+
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
+  varying float vBladeH;
+  varying float vMowStripe;
+  varying float vWear;
+  varying vec3 vTint;
+  varying float vBladeSeed;
+  varying float vDistFade;
+
+  void main() {
+    if (vDistFade <= 0.01) discard;
+
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    vec3 N = normalize(vWorldNormal);
+    if (!gl_FrontFacing) N = -N;
+
+    // Two-tone mowing stripe base matched closely to the 2048x1024 diffuse map
+    vec3 darkMowBase = vec3(0.022, 0.112, 0.032);
+    vec3 lightMowBase = vec3(0.042, 0.188, 0.052);
+    vec3 baseGrass = mix(darkMowBase, lightMowBase, vMowStripe);
+
+    // Subtle per-tuft & per-blade hue/value variation
+    baseGrass *= mix(0.86, 1.18, vBladeSeed) * vTint;
+
+    // Slightly richer darker saturation when wet under rain/drizzle
+    baseGrass *= mix(1.0, 0.84, uWetness);
+
+    // Blend worn penalty-box / goalmouth tufts toward warm straw-olive
+    vec3 wornStraw = vec3(0.145, 0.125, 0.052);
+    baseGrass = mix(baseGrass, wornStraw, clamp(vWear * 0.82, 0.0, 0.78));
+
+    // Tip brightening & base-to-tip ambient occlusion
+    vec3 tipTint = baseGrass * vec3(1.22, 1.38, 0.96);
+    vec3 albedo = mix(baseGrass, tipTint, smoothstep(0.18, 1.0, vBladeH));
+    float ao = mix(0.26, 1.0, pow(clamp(vBladeH, 0.0, 1.0), 0.72));
+
+    // Broadcast floodlight diffuse lighting
+    float ndlKey = max(dot(N, uKeyLightDir), 0.0);
+    float ndlFill = max(dot(N, uFillLightDir), 0.0);
+    float upFill = N.y * 0.5 + 0.5;
+    vec3 ambient = albedo * mix(vec3(0.22, 0.30, 0.36), vec3(0.38, 0.48, 0.46), upFill);
+    vec3 diffuse = albedo * (vec3(0.95, 0.98, 1.0) * ndlKey * 1.15 + vec3(0.76, 0.86, 1.0) * ndlFill * 0.52);
+
+    // Tip translucency / backlit subsurface sheen (classic night broadcast turf glow)
+    float backKey = pow(max(dot(-V, uKeyLightDir), 0.0), 3.0);
+    float backFill = pow(max(dot(-V, uFillLightDir), 0.0), 3.0);
+    float translucencyMask = pow(clamp(vBladeH, 0.0, 1.0), 1.4) * (1.0 - vWear * 0.65);
+    vec3 sssColor = vec3(0.24, 0.62, 0.18) * (backKey * 0.68 + backFill * 0.32) * translucencyMask;
+
+    // Directional floodlight specular & rain wet-sheen along curved blade tips
+    vec3 HKey = normalize(uKeyLightDir + V);
+    vec3 HFill = normalize(uFillLightDir + V);
+    float specExp = mix(22.0, 56.0, uWetness);
+    float specStrength = mix(0.06, 0.34, uWetness) * smoothstep(0.25, 1.0, vBladeH);
+    float mowSpecBias = mix(0.78, 1.18, vMowStripe);
+    float spec = (pow(max(dot(N, HKey), 0.0), specExp) + pow(max(dot(N, HFill), 0.0), specExp) * 0.55)
+      * specStrength * mowSpecBias;
+    vec3 specular = vec3(0.84, 0.93, 1.0) * spec;
+
+    vec3 color = (ambient + diffuse + sssColor) * ao + specular;
+
+    // Exponential scene fog matching StadiumEnvironment FogExp2
+    float camDist = length(cameraPosition - vWorldPos);
+    float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * camDist * camDist);
+    color = mix(color, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+    gl_FragColor = vec4(color, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+function sampleGrassWearAt(x: number, z: number): number {
+  const absX = Math.abs(x);
+  const absZ = Math.abs(z);
+  let wear = 0;
+  const goalMouthDist = Math.hypot((absX - 50.85) * 0.72, absZ * 0.44);
+  if (goalMouthDist < 3.5) {
+    wear = Math.max(wear, (1 - goalMouthDist / 3.5) * 0.85);
+  }
+  const penSpotDist = Math.hypot(absX - PITCH.RIGHT_PENALTY_SPOT_X, absZ);
+  if (penSpotDist < 1.4) {
+    wear = Math.max(wear, (1 - penSpotDist / 1.4) * 0.55);
+  }
+  const centerDist = Math.hypot(x, z);
+  if (centerDist < 1.55) {
+    wear = Math.max(wear, (1 - centerDist / 1.55) * 0.28);
+  }
+  return wear;
 }
 
 function isNearPitchWhiteLine(x: number, z: number): boolean {
@@ -1702,8 +1909,12 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
   const pitchRoughness = useMemo(() => createPitchRoughnessTexture(), []);
   const pitchNormal = useMemo(() => createPitchNormalTexture(), []);
   const pitchNormalScale = useMemo(
-    () => new THREE.Vector2(isDrizzle ? 0.56 : 0.44, isDrizzle ? 0.56 : 0.44),
-    [isDrizzle]
+    () =>
+      new THREE.Vector2(
+        isDrizzle ? 0.72 : isMist ? 0.62 : 0.56,
+        isDrizzle ? 0.72 : isMist ? 0.62 : 0.56
+      ),
+    [isDrizzle, isMist]
   );
 
   const netTexture = useMemo(() => createGoalNetTexture(), []);
@@ -1722,41 +1933,38 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
   const catwalkBeamGeo = useMemo(() => createCatwalkBeamGeometry(), []);
   const catwalkLedGeo = useMemo(() => createCatwalkLedStripGeometry(), []);
   const roofTrussMatrices = useMemo(() => buildRoofTrussMatrices(), []);
-  const grassBladeGeo = useMemo(() => createTaperedGrassBladeGeometry(), []);
+  const grassTuftGeo = useMemo(() => createGrassTuftGeometry(), []);
 
-  // GPU wind-swaying uniform for 3,800 instanced grass blades (zero JS loop cost)
-  const grassWindUniform = useMemo(() => ({ value: 0 }), []);
+  const grassUniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uWetness: { value: 0.18 },
+      uFocusCenter: { value: new THREE.Vector3(0, 0, 0) },
+      uKeyLightDir: { value: new THREE.Vector3(-22, 36, -18).normalize() },
+      uFillLightDir: { value: new THREE.Vector3(28, 30, 24).normalize() },
+      uFogColor: { value: new THREE.Color('#060b16') },
+      uFogDensity: { value: 0.0036 },
+      uFadeNear: { value: 22.0 },
+      uFadeFar: { value: 58.0 },
+    }),
+    []
+  );
+
   const grassMaterial = useMemo(() => {
-    const mat = new THREE.MeshStandardMaterial({
-      color: '#ffffff',
-      roughness: 0.8,
-      metalness: 0.02,
+    return new THREE.ShaderMaterial({
+      vertexShader: GRASS_TUFT_VERTEX_SHADER,
+      fragmentShader: GRASS_TUFT_FRAGMENT_SHADER,
+      uniforms: grassUniforms,
       side: THREE.DoubleSide,
+      toneMapped: true,
     });
-    mat.customProgramCacheKey = () => 'grass_blade_wind_sway_v1';
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uGrassTime = grassWindUniform;
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          '#include <common>\nuniform float uGrassTime;'
-        )
-        .replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-          #ifdef USE_INSTANCING
-            vec3 instRoot = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
-            float hNorm = clamp(transformed.y / 0.062, 0.0, 1.0);
-            float hBend = hNorm * hNorm;
-            float gust = sin(uGrassTime * 2.1 + instRoot.x * 0.42 + instRoot.z * 0.36) * 0.65
-                       + sin(uGrassTime * 3.8 + instRoot.x * 1.15 - instRoot.z * 0.8) * 0.35;
-            transformed.x += gust * 0.022 * hBend;
-            transformed.z += cos(uGrassTime * 1.75 + instRoot.z * 0.55 + instRoot.x * 0.25) * 0.014 * hBend;
-          #endif`
-        );
-    };
-    return mat;
-  }, [grassWindUniform]);
+  }, [grassUniforms]);
+
+  useEffect(() => {
+    grassUniforms.uWetness.value = isDrizzle ? 1.0 : isMist ? 0.45 : 0.18;
+    grassUniforms.uFogColor.value.set(isMist ? '#081120' : '#060b16');
+    grassUniforms.uFogDensity.value = isMist ? 0.0062 : isDrizzle ? 0.0046 : 0.0036;
+  }, [grassUniforms, isDrizzle, isMist]);
 
   // Segmented cloth corner flag geometries (4 independent buffers)
   const cornerFlagBuffers = useMemo<CornerFlagBufferData[]>(() => {
@@ -1851,40 +2059,51 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     mesh.instanceMatrix.needsUpdate = true;
   }, [roofTrussMatrices]);
 
-  // Populate ~3,800 instanced 3D grass blades around focusCenter & right penalty box
+  // Populate 16,000 curved multi-blade grass tufts (48,000 blades) concentrated in action zone & penalty boxes
   useEffect(() => {
     const mesh = grassRef.current;
     if (!mesh) return;
 
+    grassUniforms.uFocusCenter.value.set(fx, 0, fz);
+
     const rng = seededRandom(Math.round((fx + 60) * 131 + (fz + 40) * 977));
     const dummy = new THREE.Object3D();
-    const darkBand = new THREE.Color('#1d682b');
-    const lightBand = new THREE.Color('#278035');
-    const tipWarm = new THREE.Color('#398f3e');
-    const tmpColor = new THREE.Color();
+    const tuftDataArray = new Float32Array(GRASS_TUFT_COUNT * 4);
+    const tuftTintArray = new Float32Array(GRASS_TUFT_COUNT * 3);
 
+    const activeBoxSide = fx >= 0 ? 1 : -1;
     let placed = 0;
     let attempts = 0;
-    const maxAttempts = GRASS_BLADE_COUNT * 4;
+    const maxAttempts = GRASS_TUFT_COUNT * 4;
 
-    while (placed < GRASS_BLADE_COUNT && attempts < maxAttempts) {
+    while (placed < GRASS_TUFT_COUNT && attempts < maxAttempts) {
       attempts++;
       const zonePick = rng();
       let gx = 0;
       let gz = 0;
 
-      if (zonePick < 0.56) {
-        // Dense focusCenter cluster
-        const r = Math.pow(rng(), 0.68) * 11.5;
+      if (zonePick < 0.34) {
+        // Ultra-dense inner action carpet for close-up offside & tackle replays
+        const r = Math.pow(rng(), 0.72) * 8.5;
         const a = rng() * Math.PI * 2;
         gx = fx + Math.cos(a) * r;
         gz = fz + Math.sin(a) * r;
-      } else if (zonePick < 0.9) {
-        // Right penalty box concentration
-        gx = 35.5 + rng() * 16.8;
-        gz = (rng() - 0.5) * 40.2;
+      } else if (zonePick < 0.62) {
+        // Wide focusCenter ring
+        const r = 4.0 + Math.pow(rng(), 0.85) * 14.5;
+        const a = rng() * Math.PI * 2;
+        gx = fx + Math.cos(a) * r;
+        gz = fz + Math.sin(a) * r;
+      } else if (zonePick < 0.84) {
+        // Active penalty box & 6-yard box concentration
+        gx = activeBoxSide * (35.4 + rng() * 17.0);
+        gz = (rng() - 0.5) * 40.4;
+      } else if (zonePick < 0.92) {
+        // Opposite penalty box accent
+        gx = -activeBoxSide * (35.8 + rng() * 16.5);
+        gz = (rng() - 0.5) * 39.0;
       } else {
-        // Wider pitch accent tufts
+        // Wider pitch scatter fading smoothly into PBR mowing plane
         gx = (rng() - 0.5) * 102;
         gz = (rng() - 0.5) * 65;
       }
@@ -1894,34 +2113,52 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       }
       if (isNearPitchWhiteLine(gx, gz)) continue;
 
+      const wear = sampleGrassWearAt(gx, gz);
+      // Thin out lush blades inside heavily muddied goalmouth spots
+      if (wear > 0.68 && rng() < (wear - 0.4) * 0.85) continue;
+
       const xNorm = (gx + PITCH.HALF_LENGTH) / PITCH.LENGTH;
       const xBand = Math.floor(xNorm * 20) % 2;
 
-      const hScale = 0.72 + rng() * 0.56;
-      const wScale = 0.85 + rng() * 0.5;
+      const hScale = (0.76 + rng() * 0.54) * (1 - wear * 0.45);
+      const wScale = 0.88 + rng() * 0.46;
       const yaw = rng() * Math.PI * 2;
-      const lean = (rng() - 0.5) * 0.26;
+      const lean = (rng() - 0.5) * 0.22;
 
-      dummy.position.set(gx, 0.001, gz);
+      dummy.position.set(gx, 0.0, gz);
       dummy.rotation.set(lean, yaw, lean * 0.5);
-      dummy.scale.set(wScale, hScale, 1);
+      dummy.scale.set(wScale, 1, wScale);
       dummy.updateMatrix();
       mesh.setMatrixAt(placed, dummy.matrix);
 
-      tmpColor.copy(xBand === 0 ? darkBand : lightBand);
-      if (rng() > 0.65) {
-        tmpColor.lerp(tipWarm, rng() * 0.35);
-      } else {
-        tmpColor.offsetHSL((rng() - 0.5) * 0.02, 0, (rng() - 0.5) * 0.05);
-      }
-      mesh.setColorAt(placed, tmpColor);
+      const dIdx = placed * 4;
+      tuftDataArray[dIdx + 0] = xBand;
+      tuftDataArray[dIdx + 1] = wear;
+      tuftDataArray[dIdx + 2] = rng() * Math.PI * 2;
+      tuftDataArray[dIdx + 3] = hScale;
+
+      const tIdx = placed * 3;
+      const brightness = 0.86 + rng() * 0.28;
+      const warmShift = (rng() - 0.5) * 0.14;
+      tuftTintArray[tIdx + 0] = brightness * (1 + warmShift * 0.7);
+      tuftTintArray[tIdx + 1] = brightness * (1 + warmShift * 0.25);
+      tuftTintArray[tIdx + 2] = brightness * (1 - warmShift * 0.5);
+
       placed++;
     }
 
+    grassTuftGeo.setAttribute(
+      'aTuftData',
+      new THREE.InstancedBufferAttribute(tuftDataArray, 4)
+    );
+    grassTuftGeo.setAttribute(
+      'aTuftTint',
+      new THREE.InstancedBufferAttribute(tuftTintArray, 3)
+    );
+
     mesh.count = placed;
     mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  }, [fx, fz]);
+  }, [fx, fz, grassTuftGeo, grassUniforms]);
 
   // Deterministic ~3,500 spectator crowd filling straight stands + all 4 corner bowl quadrants
   const crowdSeats = useMemo<CrowdSeat[]>(() => {
@@ -2138,7 +2375,7 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       fasciaRibbonGeo.dispose();
       catwalkBeamGeo.dispose();
       catwalkLedGeo.dispose();
-      grassBladeGeo.dispose();
+      grassTuftGeo.dispose();
       skyDomeGeo.dispose();
       flashGeo.dispose();
       for (const buf of cornerFlagBuffers) {
@@ -2152,7 +2389,7 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     fasciaRibbonGeo,
     catwalkBeamGeo,
     catwalkLedGeo,
-    grassBladeGeo,
+    grassTuftGeo,
     skyDomeGeo,
     flashGeo,
     cornerFlagBuffers,
@@ -2182,7 +2419,7 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     const pbTime = playbackRef?.current.timeSec ?? -1;
     const isPlaying = playbackRef?.current.isPlaying ?? false;
 
-    grassWindUniform.value = t;
+    grassUniforms.uTime.value = t;
 
     let nearGoal = false;
     let nearFlashEvent = false;
@@ -2368,38 +2605,40 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
         <planeGeometry args={[174, 134]} />
         <meshStandardMaterial
           color="#131b26"
-          roughness={isDrizzle ? 0.68 : 0.92}
-          metalness={isDrizzle ? 0.08 : 0.05}
+          roughness={isDrizzle ? 0.58 : isMist ? 0.78 : 0.92}
+          metalness={isDrizzle ? 0.1 : 0.05}
         />
       </mesh>
       <mesh position={[0, -0.006, 0]} rotation={[-Math.PI * 0.5, 0, 0]} receiveShadow>
         <planeGeometry args={[124, 84]} />
         <meshStandardMaterial
-          color="#1b542a"
-          roughness={isDrizzle ? 0.58 : 0.86}
-          metalness={isDrizzle ? 0.07 : 0.02}
+          color={isDrizzle ? '#164623' : '#1b542a'}
+          roughness={isDrizzle ? 0.48 : isMist ? 0.72 : 0.86}
+          metalness={isDrizzle ? 0.09 : 0.02}
         />
       </mesh>
 
-      {/* Regulation 105m x 68m FIFA Pitch Plane at y = 0 */}
+      {/* Regulation 105m x 68m FIFA Pitch Plane at y = 0 with Dynamic Dew/Rain Wet Sheen */}
       <mesh position={[0, 0, 0]} rotation={[-Math.PI * 0.5, 0, 0]} receiveShadow>
         <planeGeometry args={[PITCH.LENGTH, PITCH.WIDTH]} />
-        <meshStandardMaterial
+        <meshPhysicalMaterial
+          color={isDrizzle ? '#d8e6dc' : isMist ? '#e8f0ea' : '#ffffff'}
           map={pitchDiffuse}
           normalMap={pitchNormal}
           normalScale={pitchNormalScale}
           roughnessMap={pitchRoughness}
-          roughness={isDrizzle ? 0.62 : 0.96}
-          metalness={isDrizzle ? 0.08 : 0.02}
+          roughness={isDrizzle ? 0.5 : isMist ? 0.72 : 0.84}
+          metalness={isDrizzle ? 0.08 : isMist ? 0.04 : 0.02}
+          clearcoat={isDrizzle ? 0.42 : isMist ? 0.18 : 0.09}
+          clearcoatRoughness={isDrizzle ? 0.22 : isMist ? 0.34 : 0.42}
         />
       </mesh>
 
-      {/* ~3,800 Instanced 3D Grass Blades (Concentrated Around Focus Zone & Right Box) */}
+      {/* 16,000 Instanced Curved 3D Grass Tufts (48,000 Blades, Custom ShaderMaterial) */}
       <instancedMesh
         ref={grassRef}
-        args={[grassBladeGeo, grassMaterial, GRASS_BLADE_COUNT]}
+        args={[grassTuftGeo, grassMaterial, GRASS_TUFT_COUNT]}
         frustumCulled={false}
-        receiveShadow
       />
 
       {/* Regulation Goals with Deformable Subdivided 3D Nets */}
