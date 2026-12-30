@@ -779,11 +779,11 @@ export function createJerseyTexture(
  * Illuminated perimeter LED stadium ad board graphic.
  */
 export function createLedBoardTexture(homeCode: string, awayCode: string): THREE.CanvasTexture {
-  const key = `led_board_${homeCode}_${awayCode}_v1`;
+  const key = `led_board_${homeCode}_${awayCode}_v2`;
   const cached = textureCache.get(key);
   if (cached) return cached;
 
-  const W = 1024;
+  const W = 2048;
   const H = 128;
   const canvas = createCanvas(W, H);
   const ctx = canvas.getContext('2d');
@@ -793,51 +793,90 @@ export function createLedBoardTexture(homeCode: string, awayCode: string): THREE
     return fallback;
   }
 
-  // Deep LED cabinet background
+  // Deep high-contrast LED cabinet gradient
   const bg = ctx.createLinearGradient(0, 0, W, 0);
-  bg.addColorStop(0, '#070c18');
-  bg.addColorStop(0.25, '#0d1b36');
-  bg.addColorStop(0.5, '#071224');
-  bg.addColorStop(0.75, '#111d3a');
-  bg.addColorStop(1, '#070c18');
+  bg.addColorStop(0, '#040914');
+  bg.addColorStop(0.18, '#0b1e3d');
+  bg.addColorStop(0.36, '#051022');
+  bg.addColorStop(0.55, '#0e1938');
+  bg.addColorStop(0.75, '#06182c');
+  bg.addColorStop(0.9, '#121b36');
+  bg.addColorStop(1, '#040914');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, W, H);
 
-  // Top & bottom neon LED accent strips
+  // Diagonal broadcast energy chevrons across the full ribbon
+  for (let x = -40; x < W + 80; x += 128) {
+    ctx.fillStyle = x % 256 === 0 ? 'rgba(0, 229, 255, 0.18)' : 'rgba(16, 185, 129, 0.12)';
+    ctx.beginPath();
+    ctx.moveTo(x, 8);
+    ctx.lineTo(x + 34, 8);
+    ctx.lineTo(x + 4, H - 8);
+    ctx.lineTo(x - 30, H - 8);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Top & bottom crisp LED border rails
   ctx.fillStyle = '#00e5ff';
   ctx.fillRect(0, 0, W, 6);
   ctx.fillStyle = '#f59e0b';
   ctx.fillRect(0, H - 6, W, 6);
 
-  // Diagonal broadcast chevron blocks
-  ctx.fillStyle = 'rgba(0, 229, 255, 0.16)';
-  for (let x = 30; x < W; x += 256) {
-    ctx.beginPath();
-    ctx.moveTo(x, 6);
-    ctx.lineTo(x + 28, 6);
-    ctx.lineTo(x + 6, H - 6);
-    ctx.lineTo(x - 22, H - 6);
-    ctx.closePath();
-    ctx.fill();
-  }
+  // Bright panel divider accents
+  const drawDivider = (dx: number, color: string) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(dx, 14, 6, H - 28);
+    ctx.fillStyle = 'rgba(255,255,255,0.65)';
+    ctx.fillRect(dx + 10, 28, 2, H - 56);
+  };
 
   ctx.textBaseline = 'middle';
-  ctx.font = '800 36px "Inter", "Segoe UI", Arial, sans-serif';
 
-  // Segment 1: Matchup
+  // Panel 1: Matchup Callout
+  ctx.font = '900 44px "Inter", "Segoe UI", Arial, sans-serif';
   ctx.fillStyle = '#ffffff';
-  ctx.fillText(`${homeCode}  vs  ${awayCode}`, 64, H * 0.52);
+  ctx.fillText(homeCode, 54, H * 0.52);
+  ctx.font = '700 26px "Inter", "Segoe UI", Arial, sans-serif';
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillText('VS', 176, H * 0.52);
+  ctx.font = '900 44px "Inter", "Segoe UI", Arial, sans-serif';
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillText(awayCode, 234, H * 0.52);
 
-  // Segment 2: Stockley Park VOR
+  drawDivider(390, '#00e5ff');
+
+  // Panel 2: Stockley Park VAR Brand
+  ctx.fillStyle = 'rgba(0, 229, 255, 0.14)';
+  ctx.fillRect(422, 18, 492, H - 36);
+  ctx.font = '900 38px "Inter", "Segoe UI", Arial, sans-serif';
   ctx.fillStyle = '#00e5ff';
-  ctx.fillText('STOCKLEY PARK  //  VAR', 345, H * 0.52);
+  ctx.fillText('STOCKLEY PARK  //  VAR', 452, H * 0.52);
 
-  // Segment 3: SAOT / GLT
+  drawDivider(944, '#f59e0b');
+
+  // Panel 3: Premier Broadcast Graphics
+  ctx.font = '800 34px "Inter", "Segoe UI", Arial, sans-serif';
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillText('MATCHDAY LIVE', 986, H * 0.52);
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(1284, 48, 12, 32);
   ctx.fillStyle = '#10b981';
-  ctx.fillText('SAOT 3D CALIBRATION', 720, H * 0.52);
+  ctx.fillRect(1304, 38, 12, 52);
+  ctx.fillStyle = '#00e5ff';
+  ctx.fillRect(1324, 54, 12, 20);
 
-  // Subtle LED pixel matrix scanlines
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+  drawDivider(1372, '#10b981');
+
+  // Panel 4: SAOT / GLT Precision Badge
+  ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+  ctx.fillRect(1404, 18, 594, H - 36);
+  ctx.font = '800 36px "Inter", "Segoe UI", Arial, sans-serif';
+  ctx.fillStyle = '#34d399';
+  ctx.fillText('SAOT 3D  ·  50 FPS  ·  GLT', 1442, H * 0.52);
+
+  // Subtle horizontal LED diode scanlines
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
   for (let y = 0; y < H; y += 4) {
     ctx.fillRect(0, y, W, 1);
   }
@@ -845,7 +884,79 @@ export function createLedBoardTexture(homeCode: string, awayCode: string): THREE
   const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.repeat.set(6, 1);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Supporter hanging tier banner texture draped along the mid-tier fascia lip.
+ */
+export function createTierBannerTexture(
+  label: string,
+  primaryHex: string,
+  secondaryHex: string,
+  accentHex: string
+): THREE.CanvasTexture {
+  const key = `tier_banner_${label}_${primaryHex}_${secondaryHex}_${accentHex}_v1`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 512;
+  const H = 128;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  // Main cloth fill
+  ctx.fillStyle = primaryHex;
+  ctx.fillRect(0, 0, W, H);
+
+  // Bold vertical/diagonal supporter stripes on the edges
+  ctx.fillStyle = secondaryHex;
+  ctx.fillRect(0, 0, 56, H);
+  ctx.fillRect(W - 56, 0, 56, H);
+  ctx.fillRect(0, 0, W, 14);
+  ctx.fillRect(0, H - 14, W, 14);
+
+  // Accent diamond chevrons
+  ctx.fillStyle = accentHex;
+  ctx.beginPath();
+  ctx.moveTo(72, H * 0.5);
+  ctx.lineTo(94, H * 0.28);
+  ctx.lineTo(116, H * 0.5);
+  ctx.lineTo(94, H * 0.72);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(W - 72, H * 0.5);
+  ctx.lineTo(W - 94, H * 0.28);
+  ctx.lineTo(W - 116, H * 0.5);
+  ctx.lineTo(W - 94, H * 0.72);
+  ctx.closePath();
+  ctx.fill();
+
+  // Crisp banner slogan typography
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '900 34px "Inter", "Segoe UI", Arial, sans-serif';
+  ctx.fillStyle = secondaryHex === primaryHex ? '#ffffff' : '#f8fafc';
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = 4;
+  ctx.fillText(label.toUpperCase(), W * 0.5, H * 0.52);
+
+  // Subtle fabric weave grain
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+  for (let y = 0; y < H; y += 3) {
+    ctx.fillRect(0, y, W, 1);
+  }
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 4);
   textureCache.set(key, tex);
   return tex;
 }

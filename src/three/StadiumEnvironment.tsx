@@ -24,7 +24,22 @@ import {
   createPitchRoughnessTexture,
   createRraMonitorTexture,
   createSoftGlowSpriteTexture,
+  createTierBannerTexture,
 } from './textures';
+import {
+  BANNER_FRAGMENT_SHADER,
+  BANNER_VERTEX_SHADER,
+  CROWD_FRAGMENT_SHADER,
+  CROWD_VERTEX_SHADER,
+  LED_BOARD_FRAGMENT_SHADER,
+  LED_BOARD_VERTEX_SHADER,
+  SUPPORTER_FLAG_FRAGMENT_SHADER,
+  SUPPORTER_FLAG_VERTEX_SHADER,
+  createEmptySeatGeometry,
+  createSpectatorArmsGeometry,
+  createSpectatorHeadGeometry,
+  createSpectatorTorsoGeometry,
+} from './stadiumCrowd';
 
 export interface StadiumEnvironmentProps {
   incident: VarIncident;
@@ -42,6 +57,17 @@ interface CrowdSeat {
   scaleY: number;
   phase: number;
   speed: number;
+  cheerWeight: number;
+  armsBias: number;
+  color: THREE.Color;
+  headColor: THREE.Color;
+}
+
+interface EmptySeat {
+  x: number;
+  baseY: number;
+  z: number;
+  rotY: number;
   color: THREE.Color;
 }
 
@@ -1881,6 +1907,449 @@ const StadiumAtmosphereParticles: React.FC<{
 StadiumAtmosphereParticles.displayName = 'StadiumAtmosphereParticles';
 
 // ============================================================================
+// Waving Supporter Flags, Hanging Tier Banners, Stewards, Photographers & LED
+// ============================================================================
+
+interface SupporterFlagSpec {
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  width: number;
+  height: number;
+  poleHeight: number;
+  pattern: number;
+  isAway: boolean;
+  phase: number;
+}
+
+const SupporterFlagItem: React.FC<{
+  spec: SupporterFlagSpec;
+  primary: string;
+  secondary: string;
+  excitementRef: MutableRefObject<number>;
+}> = React.memo(({ spec, primary, secondary, excitementRef }) => {
+  const geo = useMemo(() => {
+    const g = new THREE.PlaneGeometry(spec.width, spec.height, 10, 4);
+    // Anchor left edge at x = 0 so flagpole pinning is exact
+    g.translate(spec.width * 0.5, 0, 0);
+    const count = g.attributes.position.count;
+    const phases = new Float32Array(count).fill(spec.phase);
+    g.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+    return g;
+  }, [spec.width, spec.height, spec.phase]);
+
+  const uniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uWindStrength: { value: 0.35 },
+      uPrimary: { value: new THREE.Color(primary) },
+      uSecondary: { value: new THREE.Color(secondary) },
+      uPattern: { value: spec.pattern },
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [spec.pattern]
+  );
+
+  useEffect(() => {
+    uniforms.uPrimary.value.set(primary);
+    uniforms.uSecondary.value.set(secondary);
+  }, [uniforms, primary, secondary]);
+
+  useEffect(() => () => geo.dispose(), [geo]);
+
+  useFrame(({ clock }) => {
+    uniforms.uTime.value = clock.getElapsedTime();
+    uniforms.uWindStrength.value = 0.32 + excitementRef.current * 0.88;
+  });
+
+  return (
+    <group position={[spec.x, spec.y, spec.z]} rotation={[0, spec.rotY, 0]}>
+      {/* Angled carbon/aluminum supporter flagpole */}
+      <mesh position={[0, spec.poleHeight * 0.5, 0]} rotation={[0.12, 0, 0]}>
+        <cylinderGeometry args={[0.025, 0.036, spec.poleHeight, 6]} />
+        <meshStandardMaterial color="#cbd5e1" metalness={0.55} roughness={0.35} />
+      </mesh>
+      {/* Waving flag cloth */}
+      <mesh
+        geometry={geo}
+        position={[0, spec.poleHeight - spec.height * 0.45, spec.poleHeight * 0.06]}
+        rotation={[0.08, 0.12, 0]}
+      >
+        <shaderMaterial
+          vertexShader={SUPPORTER_FLAG_VERTEX_SHADER}
+          fragmentShader={SUPPORTER_FLAG_FRAGMENT_SHADER}
+          uniforms={uniforms}
+          side={THREE.DoubleSide}
+          toneMapped
+        />
+      </mesh>
+    </group>
+  );
+});
+SupporterFlagItem.displayName = 'SupporterFlagItem';
+
+const SupporterFlagsLayer: React.FC<{
+  homeKit: KitStyle;
+  awayKit: KitStyle;
+  excitementRef: MutableRefObject<number>;
+}> = React.memo(({ homeKit, awayKit, excitementRef }) => {
+  const flags = useMemo<SupporterFlagSpec[]>(() => {
+    const rng = seededRandom(88421);
+    const list: SupporterFlagSpec[] = [];
+
+    const addFlag = (x: number, y: number, z: number, rotY: number, isAway: boolean) => {
+      list.push({
+        x,
+        y,
+        z,
+        rotY,
+        width: 1.85 + rng() * 0.95,
+        height: 1.15 + rng() * 0.55,
+        poleHeight: 3.1 + rng() * 1.1,
+        pattern: Math.floor(rng() * 4),
+        isAway,
+        phase: rng() * Math.PI * 2,
+      });
+    };
+
+    // West Home End (-X) — dense passionate supporter flags
+    for (let i = 0; i < 9; i++) {
+      const tier = i % 2;
+      const d = tier === 0 ? 3.2 + rng() * 5.2 : 13.5 + rng() * 5.8;
+      const y = tier === 0 ? 4.5 + (d / 9) * 3.8 : 13.8 + ((d - 12) / 8) * 5.6;
+      const z = -22 + (i / 8) * 44 + (rng() - 0.5) * 3.5;
+      addFlag(-(BOWL_CORNER_X + BOWL_INNER_RADIUS + d), y, z, Math.PI * 0.5 + (rng() - 0.5) * 0.4, false);
+    }
+
+    // East Away End (+X)
+    for (let i = 0; i < 7; i++) {
+      const tier = i % 2;
+      const d = tier === 0 ? 3.4 + rng() * 4.8 : 13.8 + rng() * 5.2;
+      const y = tier === 0 ? 4.5 + (d / 9) * 3.8 : 13.8 + ((d - 12) / 8) * 5.6;
+      const z = -20 + (i / 6) * 40 + (rng() - 0.5) * 3.2;
+      addFlag(BOWL_CORNER_X + BOWL_INNER_RADIUS + d, y, z, -Math.PI * 0.5 + (rng() - 0.5) * 0.4, true);
+    }
+
+    // North & South Straight Stand Accent Flags
+    for (const sideZ of [-1, 1] as const) {
+      for (let i = 0; i < 6; i++) {
+        const tier = i % 2;
+        const d = tier === 0 ? 4.2 + rng() * 4.0 : 14.5 + rng() * 4.8;
+        const y = tier === 0 ? 5.2 + (d / 9) * 3.4 : 14.2 + ((d - 12) / 8) * 5.2;
+        const x = -34 + (i / 5) * 68 + (rng() - 0.5) * 4.0;
+        const isAway = sideZ === 1 && x > 20;
+        addFlag(x, y, sideZ * (BOWL_CORNER_Z + BOWL_INNER_RADIUS + d), sideZ === -1 ? 0 : Math.PI, isAway);
+      }
+    }
+
+    // 4 Corner Quadrant Flags
+    const cDefs = [
+      { cx: BOWL_CORNER_X, cz: BOWL_CORNER_Z, th: Math.PI * 0.25, isAway: true },
+      { cx: -BOWL_CORNER_X, cz: BOWL_CORNER_Z, th: Math.PI * 0.75, isAway: false },
+      { cx: -BOWL_CORNER_X, cz: -BOWL_CORNER_Z, th: Math.PI * 1.25, isAway: false },
+      { cx: BOWL_CORNER_X, cz: -BOWL_CORNER_Z, th: Math.PI * 1.75, isAway: true },
+    ];
+    for (const c of cDefs) {
+      const rad = BOWL_INNER_RADIUS + 6.2;
+      addFlag(
+        c.cx + rad * Math.cos(c.th),
+        7.2,
+        c.cz + rad * Math.sin(c.th),
+        Math.atan2(-Math.cos(c.th), -Math.sin(c.th)),
+        c.isAway
+      );
+    }
+
+    return list;
+  }, []);
+
+  return (
+    <group name="supporter_flags">
+      {flags.map((spec, idx) => (
+        <SupporterFlagItem
+          key={`sflag_${idx}`}
+          spec={spec}
+          primary={spec.isAway ? awayKit.primary : homeKit.primary}
+          secondary={spec.isAway ? awayKit.secondary : homeKit.secondary}
+          excitementRef={excitementRef}
+        />
+      ))}
+    </group>
+  );
+});
+SupporterFlagsLayer.displayName = 'SupporterFlagsLayer';
+
+interface TierBannerSpec {
+  position: [number, number, number];
+  rotationY: number;
+  width: number;
+  label: string;
+  isAway: boolean;
+  phase: number;
+}
+
+const HangingBannerMesh: React.FC<{
+  spec: TierBannerSpec;
+  texture: THREE.CanvasTexture;
+}> = React.memo(({ spec, texture }) => {
+  const geo = useMemo(() => new THREE.PlaneGeometry(spec.width, 1.55, 16, 4), [spec.width]);
+  const uniforms = useMemo(
+    () => ({
+      uMap: { value: texture },
+      uTime: { value: 0 },
+      uPhase: { value: spec.phase },
+    }),
+    [texture, spec.phase]
+  );
+
+  useEffect(() => {
+    uniforms.uMap.value = texture;
+  }, [uniforms, texture]);
+
+  useEffect(() => () => geo.dispose(), [geo]);
+
+  useFrame(({ clock }) => {
+    uniforms.uTime.value = clock.getElapsedTime();
+  });
+
+  return (
+    <mesh geometry={geo} position={spec.position} rotation={[0, spec.rotationY, 0]}>
+      <shaderMaterial
+        vertexShader={BANNER_VERTEX_SHADER}
+        fragmentShader={BANNER_FRAGMENT_SHADER}
+        uniforms={uniforms}
+        side={THREE.DoubleSide}
+        toneMapped
+      />
+    </mesh>
+  );
+});
+HangingBannerMesh.displayName = 'HangingBannerMesh';
+
+const HangingTierBanners: React.FC<{
+  homeCode: string;
+  awayCode: string;
+  homeKit: KitStyle;
+  awayKit: KitStyle;
+}> = React.memo(({ homeCode, awayCode, homeKit, awayKit }) => {
+  const fasciaZ = BOWL_CORNER_Z + BOWL_INNER_RADIUS + 10.62;
+  const fasciaX = BOWL_CORNER_X + BOWL_INNER_RADIUS + 10.62;
+
+  const specs = useMemo<TierBannerSpec[]>(
+    () => [
+      // North Stand (-Z)
+      { position: [-28, 9.15, -fasciaZ], rotationY: 0, width: 10.5, label: `${homeCode} FAITHFUL`, isAway: false, phase: 0.4 },
+      { position: [0, 9.15, -fasciaZ], rotationY: 0, width: 11.2, label: 'STOCKLEY PARK', isAway: false, phase: 1.5 },
+      { position: [28, 9.15, -fasciaZ], rotationY: 0, width: 10.5, label: 'NORTH STAND', isAway: false, phase: 2.7 },
+      // South Stand (+Z)
+      { position: [-24, 9.15, fasciaZ], rotationY: Math.PI, width: 10.2, label: `COME ON ${homeCode}`, isAway: false, phase: 3.1 },
+      { position: [4, 9.15, fasciaZ], rotationY: Math.PI, width: 9.8, label: 'SOUTH TIER', isAway: false, phase: 4.3 },
+      { position: [30, 9.15, fasciaZ], rotationY: Math.PI, width: 9.6, label: `${awayCode} AWAY`, isAway: true, phase: 5.0 },
+      // West Home End (-X)
+      { position: [-fasciaX, 9.15, -11], rotationY: Math.PI * 0.5, width: 10.2, label: `PRIDE OF ${homeCode}`, isAway: false, phase: 0.9 },
+      { position: [-fasciaX, 9.15, 11], rotationY: Math.PI * 0.5, width: 10.2, label: 'HOME END', isAway: false, phase: 2.2 },
+      // East Away End (+X)
+      { position: [fasciaX, 9.15, -11], rotationY: -Math.PI * 0.5, width: 10.2, label: `${awayCode} ON TOUR`, isAway: true, phase: 1.8 },
+      { position: [fasciaX, 9.15, 11], rotationY: -Math.PI * 0.5, width: 10.2, label: 'AWAY END', isAway: true, phase: 3.9 },
+    ],
+    [fasciaX, fasciaZ, homeCode, awayCode]
+  );
+
+  const textures = useMemo(
+    () =>
+      specs.map((s) =>
+        createTierBannerTexture(
+          s.label,
+          s.isAway ? awayKit.primary : homeKit.primary,
+          s.isAway ? awayKit.secondary : homeKit.secondary,
+          s.isAway ? '#facc15' : '#00e5ff'
+        )
+      ),
+    [specs, homeKit.primary, homeKit.secondary, awayKit.primary, awayKit.secondary]
+  );
+
+  return (
+    <group name="hanging_tier_banners">
+      {specs.map((s, idx) => (
+        <HangingBannerMesh key={`banner_${idx}`} spec={s} texture={textures[idx]} />
+      ))}
+    </group>
+  );
+});
+HangingTierBanners.displayName = 'HangingTierBanners';
+
+const PitchsidePersonnel: React.FC = React.memo(() => {
+  // Hi-vis stewards stationed facing the crowd along the perimeter wall
+  const stewards = useMemo<Array<{ x: number; z: number; rotY: number; orange: boolean }>>(() => {
+    const list: Array<{ x: number; z: number; rotY: number; orange: boolean }> = [];
+    // South touchline (z = +38.2)
+    for (let x = -44; x <= 44; x += 14) {
+      list.push({ x, z: 38.2, rotY: 0, orange: x === 40 || x === 26 });
+    }
+    // North touchline (outside technical/tunnel gap)
+    for (const x of [-46, -32, -20, 20, 32, 46]) {
+      list.push({ x, z: -38.2, rotY: Math.PI, orange: false });
+    }
+    // Behind West goal (-X)
+    for (const z of [-24, -12, 12, 24]) {
+      list.push({ x: -59.1, z, rotY: -Math.PI * 0.5, orange: false });
+    }
+    // Behind East goal (+X, away end — orange steward supervisors)
+    for (const z of [-24, -12, 12, 24]) {
+      list.push({ x: 59.1, z, rotY: Math.PI * 0.5, orange: true });
+    }
+    return list;
+  }, []);
+
+  // Pitchside photographers seated behind both goal lines aimed toward the penalty box
+  const photographers = useMemo<Array<{ x: number; z: number; rotY: number }>>(() => {
+    const list: Array<{ x: number; z: number; rotY: number }> = [];
+    for (const side of [-1, 1] as const) {
+      for (const z of [-15.5, -12.2, -9.0, 9.0, 12.2, 15.5]) {
+        list.push({
+          x: side * 56.2,
+          z,
+          rotY: Math.atan2(-side * 12, -z * 0.35),
+        });
+      }
+    }
+    return list;
+  }, []);
+
+  return (
+    <group name="pitchside_personnel">
+      {/* Hi-Vis Matchday Stewards */}
+      {stewards.map((st, idx) => (
+        <group key={`steward_${idx}`} position={[st.x, 0, st.z]} rotation={[0, st.rotY, 0]}>
+          {/* Dark trousers/legs */}
+          <mesh position={[-0.1, 0.42, 0]}>
+            <cylinderGeometry args={[0.075, 0.068, 0.84, 6]} />
+            <meshStandardMaterial color="#0f172a" roughness={0.85} />
+          </mesh>
+          <mesh position={[0.1, 0.42, 0]}>
+            <cylinderGeometry args={[0.075, 0.068, 0.84, 6]} />
+            <meshStandardMaterial color="#0f172a" roughness={0.85} />
+          </mesh>
+          {/* High-visibility jacket torso */}
+          <mesh position={[0, 1.15, 0]} castShadow>
+            <boxGeometry args={[0.42, 0.64, 0.24]} />
+            <meshStandardMaterial
+              color={st.orange ? '#f97316' : '#eab308'}
+              roughness={0.55}
+              metalness={0.05}
+            />
+          </mesh>
+          {/* Reflective silver safety band */}
+          <mesh position={[0, 1.08, 0]}>
+            <boxGeometry args={[0.435, 0.06, 0.25]} />
+            <meshStandardMaterial color="#e2e8f0" roughness={0.28} metalness={0.65} />
+          </mesh>
+          {/* Head */}
+          <mesh position={[0, 1.61, 0]}>
+            <sphereGeometry args={[0.12, 7, 6]} />
+            <meshStandardMaterial color="#c69c72" roughness={0.78} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Pitchside Photographers with Tripods & Telephoto Lenses */}
+      {photographers.map((ph, idx) => (
+        <group key={`photo_${idx}`} position={[ph.x, 0, ph.z]} rotation={[0, ph.rotY, 0]}>
+          {/* Low folding stool */}
+          <mesh position={[0, 0.22, -0.05]}>
+            <cylinderGeometry args={[0.18, 0.2, 0.44, 6]} />
+            <meshStandardMaterial color="#1e293b" roughness={0.75} />
+          </mesh>
+          {/* Seated dark weatherproof jacket torso */}
+          <mesh position={[0, 0.68, -0.06]} rotation={[0.14, 0, 0]} castShadow>
+            <boxGeometry args={[0.4, 0.56, 0.26]} />
+            <meshStandardMaterial color={idx % 2 === 0 ? '#111827' : '#1f2937'} roughness={0.82} />
+          </mesh>
+          {/* Head */}
+          <mesh position={[0, 1.08, 0.04]}>
+            <sphereGeometry args={[0.115, 7, 6]} />
+            <meshStandardMaterial color="#b88962" roughness={0.76} />
+          </mesh>
+          {/* Camera body + iconic white telephoto lens hood */}
+          <mesh position={[0.04, 0.96, 0.22]}>
+            <boxGeometry args={[0.14, 0.11, 0.12]} />
+            <meshStandardMaterial color="#090d16" roughness={0.45} metalness={0.4} />
+          </mesh>
+          <mesh position={[0.04, 0.96, 0.46]} rotation={[Math.PI * 0.5, 0, 0]}>
+            <cylinderGeometry args={[0.058, 0.048, 0.42, 8]} />
+            <meshStandardMaterial color="#f1f5f9" roughness={0.32} metalness={0.22} />
+          </mesh>
+          {/* Monopod support */}
+          <mesh position={[0.04, 0.46, 0.34]}>
+            <cylinderGeometry args={[0.015, 0.018, 0.92, 6]} />
+            <meshStandardMaterial color="#334155" metalness={0.7} roughness={0.35} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+});
+PitchsidePersonnel.displayName = 'PitchsidePersonnel';
+
+const ScrollingLedBoard: React.FC<{
+  position: [number, number, number];
+  rotationY?: number;
+  width: number;
+  height: number;
+  repeatX: number;
+  texture: THREE.CanvasTexture;
+  verdictAccent: string;
+  verdictActive: boolean;
+}> = React.memo(
+  ({ position, rotationY = 0, width, height, repeatX, texture, verdictAccent, verdictActive }) => {
+    const uniforms = useMemo(
+      () => ({
+        uMap: { value: texture },
+        uTime: { value: 0 },
+        uRepeatX: { value: repeatX },
+        uScrollSpeed: { value: 0.065 },
+        uVerdictAccent: { value: new THREE.Color(verdictAccent) },
+        uVerdictActive: { value: verdictActive ? 1.0 : 0.0 },
+      }),
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [repeatX]
+    );
+
+    useEffect(() => {
+      uniforms.uMap.value = texture;
+      uniforms.uVerdictAccent.value.set(verdictAccent);
+      uniforms.uVerdictActive.value = verdictActive ? 1.0 : 0.0;
+    }, [uniforms, texture, verdictAccent, verdictActive]);
+
+    useFrame(({ clock }) => {
+      uniforms.uTime.value = clock.getElapsedTime();
+    });
+
+    return (
+      <group position={position} rotation={[0, rotationY, 0]}>
+        {/* Dark LED cabinet backing */}
+        <mesh position={[0, 0, -0.06]}>
+          <boxGeometry args={[width, height, 0.16]} />
+          <meshStandardMaterial color="#0b111d" roughness={0.65} metalness={0.45} />
+        </mesh>
+        {/* Front glowing scrolling LED face */}
+        <mesh position={[0, 0, 0.025]}>
+          <planeGeometry args={[width, height]} />
+          <shaderMaterial
+            vertexShader={LED_BOARD_VERTEX_SHADER}
+            fragmentShader={LED_BOARD_FRAGMENT_SHADER}
+            uniforms={uniforms}
+            toneMapped
+          />
+        </mesh>
+      </group>
+    );
+  }
+);
+ScrollingLedBoard.displayName = 'ScrollingLedBoard';
+
+// ============================================================================
 // Main StadiumEnvironment Component
 // ============================================================================
 
@@ -2027,16 +2496,77 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
   );
 
   const trussRef = useRef<THREE.InstancedMesh>(null);
-  const crowdRef = useRef<THREE.InstancedMesh>(null);
+  const crowdTorsoRef = useRef<THREE.InstancedMesh>(null);
+  const crowdHeadRef = useRef<THREE.InstancedMesh>(null);
+  const crowdArmsRef = useRef<THREE.InstancedMesh>(null);
+  const emptySeatsRef = useRef<THREE.InstancedMesh>(null);
   const grassRef = useRef<THREE.InstancedMesh>(null);
   const flagRefs = useRef<Array<THREE.Mesh | null>>([]);
   const keyLightRef = useRef<THREE.DirectionalLight>(null);
 
-  // Smooth crowd bounce envelope state (zero allocations in useFrame)
-  const crowdAmpRef = useRef(0.065);
-  const crowdSpeedMulRef = useRef(1.0);
-  const crowdPhaseRef = useRef(0);
+  // Smooth crowd excitement envelope state (zero allocations in useFrame)
+  const crowdExcitementRef = useRef(0.12);
+  const crowdVerdictPulseRef = useRef(0);
   const envAnimAccumRef = useRef(0.05);
+
+  // Multi-part spectator geometries & shared GPU shader materials
+  const crowdTorsoGeo = useMemo(() => createSpectatorTorsoGeometry(), []);
+  const crowdHeadGeo = useMemo(() => createSpectatorHeadGeometry(), []);
+  const crowdArmsGeo = useMemo(() => createSpectatorArmsGeometry(), []);
+  const emptySeatGeo = useMemo(() => createEmptySeatGeometry(), []);
+
+  const crowdBaseUniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uCrowdExcitement: { value: 0.12 },
+      uBallPos: { value: new THREE.Vector3(0, 0, 0) },
+      uBallBoxFactor: { value: 0 },
+      uVerdictPulse: { value: 0 },
+      uKeyLightDir: { value: new THREE.Vector3(-22, 36, -18).normalize() },
+      uFillLightDir: { value: new THREE.Vector3(28, 30, 24).normalize() },
+      uFogColor: { value: new THREE.Color('#060b16') },
+      uFogDensity: { value: 0.0036 },
+    }),
+    []
+  );
+
+  const crowdTorsoMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: CROWD_VERTEX_SHADER,
+        fragmentShader: CROWD_FRAGMENT_SHADER,
+        uniforms: { ...crowdBaseUniforms, uPartType: { value: 0.0 } },
+        toneMapped: true,
+      }),
+    [crowdBaseUniforms]
+  );
+
+  const crowdHeadMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: CROWD_VERTEX_SHADER,
+        fragmentShader: CROWD_FRAGMENT_SHADER,
+        uniforms: { ...crowdBaseUniforms, uPartType: { value: 1.0 } },
+        toneMapped: true,
+      }),
+    [crowdBaseUniforms]
+  );
+
+  const crowdArmsMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: CROWD_VERTEX_SHADER,
+        fragmentShader: CROWD_FRAGMENT_SHADER,
+        uniforms: { ...crowdBaseUniforms, uPartType: { value: 2.0 } },
+        toneMapped: true,
+      }),
+    [crowdBaseUniforms]
+  );
+
+  useEffect(() => {
+    crowdBaseUniforms.uFogColor.value.set(isMist ? '#081120' : '#060b16');
+    crowdBaseUniforms.uFogDensity.value = isMist ? 0.0062 : isDrizzle ? 0.0046 : 0.0036;
+  }, [crowdBaseUniforms, isMist, isDrizzle]);
 
   const [fx, , fz] = incident.focusCenter;
   const keyLightTarget = useMemo(() => new THREE.Object3D(), []);
@@ -2160,30 +2690,62 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     mesh.instanceMatrix.needsUpdate = true;
   }, [fx, fz, grassTuftGeo, grassUniforms]);
 
-  // Deterministic ~3,500 spectator crowd filling straight stands + all 4 corner bowl quadrants
-  const crowdSeats = useMemo<CrowdSeat[]>(() => {
+  // Deterministic ~3,800 multi-part spectator crowd with stair aisles, home/away segregation & empty seats
+  const { crowdSeats, emptySeats } = useMemo<{
+    crowdSeats: CrowdSeat[];
+    emptySeats: EmptySeat[];
+  }>(() => {
     const rng = seededRandom(40219);
     const seats: CrowdSeat[] = [];
+    const empties: EmptySeat[] = [];
+
     const homePrimary = new THREE.Color(incident.homeTeam.kit.primary);
     const homeSecondary = new THREE.Color(incident.homeTeam.kit.secondary);
     const awayPrimary = new THREE.Color(incident.awayTeam.kit.primary);
-    const neutralDark = [
-      new THREE.Color('#1e293b'),
-      new THREE.Color('#334155'),
-      new THREE.Color('#0f172a'),
-      new THREE.Color('#475569'),
-    ];
+    const awaySecondary = new THREE.Color(incident.awayTeam.kit.secondary);
 
-    const pickColor = (isAwaySection: boolean): THREE.Color => {
+    const neutralJackets = [
+      new THREE.Color('#1e293b'), // slate navy
+      new THREE.Color('#334155'), // charcoal
+      new THREE.Color('#0f172a'), // black parka
+      new THREE.Color('#475569'), // stone grey
+      new THREE.Color('#2c352f'), // dark olive jacket
+      new THREE.Color('#3b2c2a'), // dark brown coat
+    ];
+    const headTones = [
+      new THREE.Color('#e0b695'),
+      new THREE.Color('#c89872'),
+      new THREE.Color('#9c6f4b'),
+      new THREE.Color('#6f4a32'),
+      new THREE.Color('#111827'), // dark beanie/cap
+      new THREE.Color('#334155'), // grey beanie
+    ];
+    const hiVisYellow = new THREE.Color('#eab308');
+
+    const pickTorsoColor = (isAwaySection: boolean, isScarfOrSteward: number): THREE.Color => {
+      if (isScarfOrSteward === 2) return hiVisYellow.clone();
       const r = rng();
       if (isAwaySection) {
-        if (r < 0.72) return awayPrimary.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.08);
-        return neutralDark[Math.floor(rng() * neutralDark.length)].clone();
+        if (r < 0.56) return awayPrimary.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.08);
+        if (r < 0.72) return awaySecondary.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.06);
+        return neutralJackets[Math.floor(rng() * neutralJackets.length)].clone();
       }
-      if (r < 0.52) return homePrimary.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.08);
-      if (r < 0.68) return homeSecondary.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.06);
-      if (r < 0.82) return awayPrimary.clone().multiplyScalar(0.85);
-      return neutralDark[Math.floor(rng() * neutralDark.length)].clone();
+      if (r < 0.44) return homePrimary.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.08);
+      if (r < 0.58) return homeSecondary.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.06);
+      if (r < 0.64) return homePrimary.clone().lerp(homeSecondary, 0.45); // scarf blend
+      return neutralJackets[Math.floor(rng() * neutralJackets.length)].clone();
+    };
+
+    const pickHeadColor = (isAwaySection: boolean): THREE.Color => {
+      if (rng() < 0.14) {
+        return isAwaySection ? awayPrimary.clone().multiplyScalar(0.85) : homePrimary.clone().multiplyScalar(0.85);
+      }
+      return headTones[Math.floor(rng() * headTones.length)].clone();
+    };
+
+    const pickEmptySeatColor = (isAwaySection: boolean): THREE.Color => {
+      const base = isAwaySection ? awayPrimary : homePrimary;
+      return base.clone().lerp(new THREE.Color('#1e293b'), 0.45);
     };
 
     const lowerStepY = (row: number) => 2.15 + (row + 1) * 0.76;
@@ -2191,38 +2753,77 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     const upperStepY = (row: number) => 11.25 + (row + 1) * 1.0;
     const upperStepD = (row: number) => 11.4 + row * 1.2;
 
+    const pushSeatOrEmpty = (
+      x: number,
+      baseY: number,
+      z: number,
+      rotY: number,
+      isAway: boolean,
+      isAisle: boolean,
+      isLowerFrontRow: boolean
+    ) => {
+      if (isAisle) return;
+      if (rng() < 0.07) {
+        empties.push({
+          x,
+          baseY,
+          z,
+          rotY,
+          color: pickEmptySeatColor(isAway),
+        });
+        return;
+      }
+      const isSteward = isLowerFrontRow && rng() < 0.06;
+      seats.push({
+        x,
+        baseY,
+        z,
+        rotY: rotY + (rng() - 0.5) * 0.22,
+        scaleX: 0.84 + rng() * 0.3,
+        scaleY: 0.86 + rng() * 0.28,
+        phase: rng() * Math.PI * 2,
+        speed: 1.1 + rng() * 1.4,
+        cheerWeight: isAway ? 0.55 + rng() * 0.45 : 0.35 + rng() * 0.65,
+        armsBias: rng() < 0.22 ? 0.55 : rng() * 0.28,
+        color: pickTorsoColor(isAway, isSteward ? 2 : 0),
+        headColor: pickHeadColor(isAway),
+      });
+    };
+
     // 1. North & South Straight Stands
     for (const sideZ of [-1, 1] as const) {
-      const cols = 48;
+      const cols = 52;
       for (let tier = 0; tier < 2; tier++) {
-        const rows = tier === 0 ? 8 : 8;
+        const rows = 8;
         for (let r = 0; r < rows; r++) {
           const yBase = tier === 0 ? lowerStepY(r) : upperStepY(r);
           const zBase =
             sideZ * (BOWL_CORNER_Z + BOWL_INNER_RADIUS + (tier === 0 ? lowerStepD(r) : upperStepD(r)));
           for (let c = 0; c < cols; c++) {
-            if (rng() < 0.06) continue;
-            const x = -BOWL_CORNER_X + 1.2 + (c / (cols - 1)) * (BOWL_CORNER_X * 2 - 2.4) + (rng() - 0.5) * 0.35;
+            const isAisle = c === 10 || c === 21 || c === 31 || c === 42;
+            const x =
+              -BOWL_CORNER_X +
+              1.0 +
+              (c / (cols - 1)) * (BOWL_CORNER_X * 2 - 2.0) +
+              (rng() - 0.5) * 0.28;
             const isAway = sideZ === 1 && x > 22;
-            seats.push({
+            pushSeatOrEmpty(
               x,
-              baseY: yBase,
-              z: zBase + (rng() - 0.5) * 0.18,
-              rotY: sideZ === -1 ? 0 : Math.PI,
-              scaleX: 0.88 + rng() * 0.24,
-              scaleY: 0.88 + rng() * 0.26,
-              phase: rng() * Math.PI * 2,
-              speed: 1.6 + rng() * 1.8,
-              color: pickColor(isAway),
-            });
+              yBase,
+              zBase + (rng() - 0.5) * 0.16,
+              sideZ === -1 ? 0 : Math.PI,
+              isAway,
+              isAisle,
+              tier === 0 && r === 0
+            );
           }
         }
       }
     }
 
-    // 2. East & West Straight Stands
+    // 2. East (Away End) & West (Home End) Straight Stands
     for (const sideX of [-1, 1] as const) {
-      const cols = 28;
+      const cols = 30;
       for (let tier = 0; tier < 2; tier++) {
         const rows = 8;
         for (let r = 0; r < rows; r++) {
@@ -2230,20 +2831,22 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
           const xBase =
             sideX * (BOWL_CORNER_X + BOWL_INNER_RADIUS + (tier === 0 ? lowerStepD(r) : upperStepD(r)));
           for (let c = 0; c < cols; c++) {
-            if (rng() < 0.06) continue;
-            const z = -BOWL_CORNER_Z + 1.2 + (c / (cols - 1)) * (BOWL_CORNER_Z * 2 - 2.4) + (rng() - 0.5) * 0.35;
+            const isAisle = c === 9 || c === 20;
+            const z =
+              -BOWL_CORNER_Z +
+              1.0 +
+              (c / (cols - 1)) * (BOWL_CORNER_Z * 2 - 2.0) +
+              (rng() - 0.5) * 0.28;
             const isAway = sideX === 1;
-            seats.push({
-              x: xBase + (rng() - 0.5) * 0.18,
-              baseY: yBase,
+            pushSeatOrEmpty(
+              xBase + (rng() - 0.5) * 0.16,
+              yBase,
               z,
-              rotY: sideX === -1 ? Math.PI * 0.5 : -Math.PI * 0.5,
-              scaleX: 0.88 + rng() * 0.24,
-              scaleY: 0.88 + rng() * 0.26,
-              phase: rng() * Math.PI * 2,
-              speed: 1.6 + rng() * 1.8,
-              color: pickColor(isAway),
-            });
+              sideX === -1 ? Math.PI * 0.5 : -Math.PI * 0.5,
+              isAway,
+              isAisle,
+              tier === 0 && r === 0
+            );
           }
         }
       }
@@ -2260,53 +2863,112 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     for (const cSpec of cornerSpecs) {
       for (let tier = 0; tier < 2; tier++) {
         const rows = 8;
-        const arcCols = tier === 0 ? 12 : 16;
+        const arcCols = tier === 0 ? 13 : 17;
         for (let r = 0; r < rows; r++) {
           const yBase = tier === 0 ? lowerStepY(r) : upperStepY(r);
           const rad = BOWL_INNER_RADIUS + (tier === 0 ? lowerStepD(r) : upperStepD(r));
           for (let c = 0; c < arcCols; c++) {
-            if (rng() < 0.08) continue;
+            const isAisle = c === Math.floor(arcCols / 2);
             const frac = (c + 0.5) / arcCols;
-            const th = cSpec.thetaStart + frac * (Math.PI * 0.5) + (rng() - 0.5) * 0.025;
+            const th = cSpec.thetaStart + frac * (Math.PI * 0.5) + (rng() - 0.5) * 0.022;
             const sx = cSpec.cx + rad * Math.cos(th);
             const sz = cSpec.cz + rad * Math.sin(th);
-            seats.push({
-              x: sx,
-              baseY: yBase,
-              z: sz,
-              rotY: Math.atan2(-Math.cos(th), -Math.sin(th)),
-              scaleX: 0.88 + rng() * 0.24,
-              scaleY: 0.88 + rng() * 0.26,
-              phase: rng() * Math.PI * 2,
-              speed: 1.6 + rng() * 1.8,
-              color: pickColor(cSpec.isAway && frac < 0.65),
-            });
+            pushSeatOrEmpty(
+              sx,
+              yBase,
+              sz,
+              Math.atan2(-Math.cos(th), -Math.sin(th)),
+              cSpec.isAway && frac < 0.68,
+              isAisle,
+              tier === 0 && r === 0
+            );
           }
         }
       }
     }
 
-    return seats;
-  }, [incident.homeTeam.kit.primary, incident.homeTeam.kit.secondary, incident.awayTeam.kit.primary]);
+    return { crowdSeats: seats, emptySeats: empties };
+  }, [
+    incident.homeTeam.kit.primary,
+    incident.homeTeam.kit.secondary,
+    incident.awayTeam.kit.primary,
+    incident.awayTeam.kit.secondary,
+  ]);
 
-  // Populate static InstancedMesh transforms & colors on mount/team change
+  // Populate multi-part InstancedMeshes + GPU vertex shader attributes on mount/team change
   useEffect(() => {
-    const mesh = crowdRef.current;
-    if (!mesh) return;
-    const dummy = new THREE.Object3D();
+    const torsoMesh = crowdTorsoRef.current;
+    const headMesh = crowdHeadRef.current;
+    const armsMesh = crowdArmsRef.current;
+    const emptyMesh = emptySeatsRef.current;
+    if (!torsoMesh || !headMesh || !armsMesh) return;
 
-    for (let i = 0; i < crowdSeats.length; i++) {
+    const count = crowdSeats.length;
+    const dummy = new THREE.Object3D();
+    const metaArray = new Float32Array(count * 4);
+    const torsoColorArray = new Float32Array(count * 3);
+    const headColorArray = new Float32Array(count * 3);
+
+    for (let i = 0; i < count; i++) {
       const s = crowdSeats[i];
       dummy.position.set(s.x, s.baseY, s.z);
       dummy.rotation.set(0, s.rotY, 0);
       dummy.scale.set(s.scaleX, s.scaleY, s.scaleX);
       dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-      mesh.setColorAt(i, s.color);
+
+      torsoMesh.setMatrixAt(i, dummy.matrix);
+      headMesh.setMatrixAt(i, dummy.matrix);
+      armsMesh.setMatrixAt(i, dummy.matrix);
+
+      const mIdx = i * 4;
+      metaArray[mIdx + 0] = s.phase;
+      metaArray[mIdx + 1] = s.speed;
+      metaArray[mIdx + 2] = s.cheerWeight;
+      metaArray[mIdx + 3] = s.armsBias;
+
+      const cIdx = i * 3;
+      torsoColorArray[cIdx + 0] = s.color.r;
+      torsoColorArray[cIdx + 1] = s.color.g;
+      torsoColorArray[cIdx + 2] = s.color.b;
+
+      headColorArray[cIdx + 0] = s.headColor.r;
+      headColorArray[cIdx + 1] = s.headColor.g;
+      headColorArray[cIdx + 2] = s.headColor.b;
     }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  }, [crowdSeats]);
+
+    const metaAttr = new THREE.InstancedBufferAttribute(metaArray, 4);
+    const torsoColAttr = new THREE.InstancedBufferAttribute(torsoColorArray, 3);
+    const headColAttr = new THREE.InstancedBufferAttribute(headColorArray, 3);
+
+    crowdTorsoGeo.setAttribute('aSeatMeta', metaAttr);
+    crowdTorsoGeo.setAttribute('aPartColor', torsoColAttr);
+    crowdHeadGeo.setAttribute('aSeatMeta', metaAttr);
+    crowdHeadGeo.setAttribute('aPartColor', headColAttr);
+    crowdArmsGeo.setAttribute('aSeatMeta', metaAttr);
+    crowdArmsGeo.setAttribute('aPartColor', torsoColAttr);
+
+    torsoMesh.count = count;
+    headMesh.count = count;
+    armsMesh.count = count;
+    torsoMesh.instanceMatrix.needsUpdate = true;
+    headMesh.instanceMatrix.needsUpdate = true;
+    armsMesh.instanceMatrix.needsUpdate = true;
+
+    if (emptyMesh) {
+      for (let i = 0; i < emptySeats.length; i++) {
+        const e = emptySeats[i];
+        dummy.position.set(e.x, e.baseY, e.z);
+        dummy.rotation.set(0, e.rotY, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        emptyMesh.setMatrixAt(i, dummy.matrix);
+        emptyMesh.setColorAt(i, e.color);
+      }
+      emptyMesh.count = emptySeats.length;
+      emptyMesh.instanceMatrix.needsUpdate = true;
+      if (emptyMesh.instanceColor) emptyMesh.instanceColor.needsUpdate = true;
+    }
+  }, [crowdSeats, emptySeats, crowdTorsoGeo, crowdHeadGeo, crowdArmsGeo]);
 
   // ~148 Camera Flashes distributed across all 4 straight stands + 4 corner quadrants
   const flashNodes = useMemo<FlashNode[]>(() => {
@@ -2370,6 +3032,13 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
   useEffect(() => {
     return () => {
       grassMaterial.dispose();
+      crowdTorsoGeo.dispose();
+      crowdHeadGeo.dispose();
+      crowdArmsGeo.dispose();
+      emptySeatGeo.dispose();
+      crowdTorsoMat.dispose();
+      crowdHeadMat.dispose();
+      crowdArmsMat.dispose();
       bowlConcreteGeo.dispose();
       roofCanopyGeo.dispose();
       fasciaRibbonGeo.dispose();
@@ -2384,6 +3053,13 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     };
   }, [
     grassMaterial,
+    crowdTorsoGeo,
+    crowdHeadGeo,
+    crowdArmsGeo,
+    emptySeatGeo,
+    crowdTorsoMat,
+    crowdHeadMat,
+    crowdArmsMat,
     bowlConcreteGeo,
     roofCanopyGeo,
     fasciaRibbonGeo,
@@ -2447,46 +3123,57 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       verdictAgeSec = Math.max(0, (performance.now() - stadiumVerdict.triggeredAtMs) / 1000);
     }
 
-    let targetAmp = 0.065;
-    let targetSpeedMul = 1.0;
+    let targetExcitement = 0.12;
+    let targetVerdictPulse = 0.0;
+    let ballBoxFactor = 0.0;
+
+    if (pbTime >= 0 && incident.ballKeyframes.length > 0) {
+      const ball = evaluateBallState(incident.ballKeyframes, pbTime);
+      const bx = ball.pos[0];
+      const by = ball.pos[1];
+      const bz = ball.pos[2];
+      crowdBaseUniforms.uBallPos.value.set(bx, by, bz);
+
+      // Smooth anticipation ramp as the ball enters either final third / penalty box
+      const absX = Math.abs(bx);
+      if (absX > 26 && Math.abs(bz) < 28) {
+        ballBoxFactor = THREE.MathUtils.clamp((absX - 26) / 20, 0, 1);
+      }
+    } else {
+      crowdBaseUniforms.uBallPos.value.set(fx, 0, fz);
+    }
 
     if (nearGoal) {
-      targetAmp = 0.24;
-      targetSpeedMul = 2.35;
+      targetExcitement = 0.85;
+    } else if (ballBoxFactor > 0.1) {
+      targetExcitement = Math.max(targetExcitement, 0.2 + ballBoxFactor * 0.45);
     }
 
     if (stadiumVerdict) {
       if (stadiumVerdict.isPositiveCall) {
-        targetAmp = 0.34;
-        targetSpeedMul = 2.85;
+        targetExcitement = 1.0;
+        targetVerdictPulse = verdictAgeSec < 4.5 ? Math.max(0.35, 1.0 - verdictAgeSec / 4.5) : 0.35;
       } else {
-        targetAmp = 0.17;
-        targetSpeedMul = 1.9;
+        targetExcitement = 0.52;
+        targetVerdictPulse = verdictAgeSec < 3.5 ? Math.max(0.15, 0.6 - verdictAgeSec / 6.0) : 0.15;
       }
     }
 
     const damp = 1 - Math.exp(-dt * 4.5);
-    crowdAmpRef.current += (targetAmp - crowdAmpRef.current) * damp;
-    crowdSpeedMulRef.current += (targetSpeedMul - crowdSpeedMulRef.current) * damp;
-    crowdPhaseRef.current += dt * crowdSpeedMulRef.current;
+    crowdExcitementRef.current += (targetExcitement - crowdExcitementRef.current) * damp;
+    crowdVerdictPulseRef.current += (targetVerdictPulse - crowdVerdictPulseRef.current) * damp;
 
-    // Upload distant crowd & flag geometry updates at ~24Hz to save CPU/GPU upload bandwidth
+    // Upload GPU crowd uniforms (zero CPU matrix loop over 3,800+ spectators)
+    crowdBaseUniforms.uTime.value = t;
+    crowdBaseUniforms.uCrowdExcitement.value = crowdExcitementRef.current;
+    crowdBaseUniforms.uBallBoxFactor.value = ballBoxFactor;
+    crowdBaseUniforms.uVerdictPulse.value = crowdVerdictPulseRef.current;
+
+    // Upload distant corner flag geometry updates at ~24Hz to save CPU/GPU upload bandwidth
     envAnimAccumRef.current += dt;
     const shouldUploadEnvAnim = envAnimAccumRef.current >= 0.041;
     if (shouldUploadEnvAnim) {
       envAnimAccumRef.current = 0;
-    }
-
-    const mesh = crowdRef.current;
-    if (mesh && shouldUploadEnvAnim) {
-      const arr = mesh.instanceMatrix.array as Float32Array;
-      const amp = crowdAmpRef.current;
-      const phaseAcc = crowdPhaseRef.current;
-      for (let i = 0; i < crowdSeats.length; i++) {
-        const s = crowdSeats[i];
-        arr[i * 16 + 13] = s.baseY + Math.sin(phaseAcc * s.speed + s.phase) * amp;
-      }
-      mesh.instanceMatrix.needsUpdate = true;
     }
 
     // Segmented Cloth Corner Flags Waving Smoothly
@@ -2695,45 +3382,45 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
         statusAccent={statusAccentHex}
       />
 
-      {/* Illuminated Perimeter LED Ad Boards (North Split Around Technical & Tunnel Zone) */}
+      {/* Animated Scrolling Perimeter LED Ribbon Boards (North Split Around Technical & Tunnel Zone) */}
       {([-36.5, 36.5] as const).map((xSeg, idx) => (
-        <mesh key={`led_north_${idx}`} position={[xSeg, 0.52, -36.8]}>
-          <boxGeometry args={[36, 1.04, 0.22]} />
-          <meshStandardMaterial
-            map={ledTexture}
-            emissive="#ffffff"
-            emissiveMap={ledTexture}
-            emissiveIntensity={0.48}
-            roughness={0.3}
-          />
-        </mesh>
-      ))}
-      <mesh position={[0, 0.52, 36.8]} rotation={[0, Math.PI, 0]}>
-        <boxGeometry args={[109, 1.04, 0.22]} />
-        <meshStandardMaterial
-          map={ledTexture}
-          emissive="#ffffff"
-          emissiveMap={ledTexture}
-          emissiveIntensity={0.48}
-          roughness={0.3}
+        <ScrollingLedBoard
+          key={`led_north_${idx}`}
+          position={[xSeg, 0.52, -36.8]}
+          width={36}
+          height={1.04}
+          repeatX={2}
+          texture={ledTexture}
+          verdictAccent={statusAccentHex}
+          verdictActive={stadiumVerdict !== null}
         />
-      </mesh>
+      ))}
+      <ScrollingLedBoard
+        position={[0, 0.52, 36.8]}
+        rotationY={Math.PI}
+        width={109}
+        height={1.04}
+        repeatX={5}
+        texture={ledTexture}
+        verdictAccent={statusAccentHex}
+        verdictActive={stadiumVerdict !== null}
+      />
       {([-57.8, 57.8] as const).map((xBoard, idx) => (
-        <mesh
+        <ScrollingLedBoard
           key={`led_goal_${idx}`}
           position={[xBoard, 0.46, 0]}
-          rotation={[0, xBoard < 0 ? Math.PI * 0.5 : -Math.PI * 0.5, 0]}
-        >
-          <boxGeometry args={[70, 0.92, 0.22]} />
-          <meshStandardMaterial
-            map={ledTexture}
-            emissive="#ffffff"
-            emissiveMap={ledTexture}
-            emissiveIntensity={0.45}
-            roughness={0.3}
-          />
-        </mesh>
+          rotationY={xBoard < 0 ? Math.PI * 0.5 : -Math.PI * 0.5}
+          width={70}
+          height={0.92}
+          repeatX={3.5}
+          texture={ledTexture}
+          verdictAccent={statusAccentHex}
+          verdictActive={stadiumVerdict !== null}
+        />
       ))}
+
+      {/* Matchday Stewards (Facing Crowd) & Goal-Line Photographers with Telephoto Lenses */}
+      <PitchsidePersonnel />
 
       {/* Seamless 360-Degree Multi-Tiered Bowl Geometry (4 Straight Stands + 4 Corner Quadrants) */}
       <mesh geometry={bowlConcreteGeo} receiveShadow>
@@ -2791,15 +3478,48 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
         accentColor={statusAccentHex}
       />
 
-      {/* InstancedMesh Animated 3D Crowd (~3,500 Spectators Across Stands & Corners) */}
+      {/* Hanging Supporter Tier Banners Draped Across Mid-Tier Fascia Lip */}
+      <HangingTierBanners
+        homeCode={incident.homeTeam.code}
+        awayCode={incident.awayTeam.code}
+        homeKit={incident.homeTeam.kit}
+        awayKit={incident.awayTeam.kit}
+      />
+
+      {/* Waving Supporter Flags Across Home End, Away End & Corners */}
+      <SupporterFlagsLayer
+        homeKit={incident.homeTeam.kit}
+        awayKit={incident.awayTeam.kit}
+        excitementRef={crowdExcitementRef}
+      />
+
+      {/* Multi-Part GPU-Animated 3D Crowd (Torso/Hoodie, Head/Cap, Cheering Arms) */}
       <instancedMesh
-        ref={crowdRef}
-        args={[undefined, undefined, crowdSeats.length]}
+        ref={crowdTorsoRef}
+        args={[crowdTorsoGeo, crowdTorsoMat, crowdSeats.length]}
         frustumCulled={false}
-      >
-        <capsuleGeometry args={[0.24, 0.55, 2, 4]} />
-        <meshStandardMaterial roughness={0.78} metalness={0.05} />
-      </instancedMesh>
+      />
+      <instancedMesh
+        ref={crowdHeadRef}
+        args={[crowdHeadGeo, crowdHeadMat, crowdSeats.length]}
+        frustumCulled={false}
+      />
+      <instancedMesh
+        ref={crowdArmsRef}
+        args={[crowdArmsGeo, crowdArmsMat, crowdSeats.length]}
+        frustumCulled={false}
+      />
+
+      {/* Empty Plastic Stadium Seats Filling Skipped Gaps */}
+      {emptySeats.length > 0 && (
+        <instancedMesh
+          ref={emptySeatsRef}
+          args={[emptySeatGeo, undefined, emptySeats.length]}
+          frustumCulled={false}
+        >
+          <meshStandardMaterial roughness={0.62} metalness={0.08} />
+        </instancedMesh>
+      )}
 
       {/* Stadium DSLR Camera Flashes Across Seating Tiers */}
       <points geometry={flashGeo} frustumCulled={false}>
