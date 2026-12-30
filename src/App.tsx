@@ -1939,7 +1939,7 @@ export const App: React.FC = () => {
               onJumpToRecommendedAngle={handleJumpToRecommendedAngle}
             />
 
-            <div className="lg:flex-1 min-h-[280px]">
+            <div className="lg:flex-1 min-h-[240px]">
               <DecisionConsole
                 incident={incident}
                 selectedRulingId={selectedRulingId}
@@ -2059,7 +2059,15 @@ export const App: React.FC = () => {
 
       {/* IFAB VAR Protocol & Operator Guide Modal */}
       {showProtocolGuide && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="IFAB VAR Protocol and VOR Operator Briefing"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowProtocolGuide(false);
+          }}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <div className="w-full max-w-2xl bg-[#0d121c] border border-[#1f2b3e] rounded-sm shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
             <div className="flex items-center justify-between px-4 py-3 bg-[#141c2b] border-b border-[#1f2b3e]">
               <div className="flex items-center gap-2">
@@ -2070,8 +2078,9 @@ export const App: React.FC = () => {
               </div>
               <button
                 type="button"
+                aria-label="Close Protocol Guide"
                 onClick={() => setShowProtocolGuide(false)}
-                className="p-1 text-slate-400 hover:text-white rounded-sm hover:bg-[#1f2b3e]"
+                className="p-1 text-slate-400 hover:text-white rounded-sm hover:bg-[#1f2b3e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2151,7 +2160,7 @@ export const App: React.FC = () => {
                   setTourStep(0);
                   setShowTour(true);
                 }}
-                className="px-3 py-1.5 bg-[#06080d] hover:bg-[#1b263b] border border-[#1f2b3e] hover:border-cyan-500/50 text-cyan-300 font-mono text-xs font-bold rounded-sm flex items-center gap-1.5 transition-colors"
+                className="px-3 py-1.5 bg-[#06080d] hover:bg-[#1b263b] border border-[#1f2b3e] hover:border-cyan-500/50 text-cyan-300 font-mono text-xs font-bold rounded-sm flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>REPLAY 3-STEP TOUR</span>
@@ -2160,7 +2169,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowProtocolGuide(false)}
-                className="px-4 py-1.5 bg-[#00e5ff] hover:bg-cyan-300 text-slate-950 font-mono text-xs font-bold rounded-sm transition-colors"
+                className="px-4 py-1.5 bg-[#00e5ff] hover:bg-cyan-300 text-slate-950 font-mono text-xs font-bold rounded-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-200"
               >
                 RETURN TO VOR CONSOLE
               </button>

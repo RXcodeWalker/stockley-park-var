@@ -134,7 +134,7 @@ export const MatchdaySummaryModal: React.FC<MatchdaySummaryModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Matchday Summary"
-            className="w-9 h-9 bg-[#141c2b] hover:bg-rose-500/20 border border-[#1f2b3e] hover:border-rose-500/50 text-slate-300 hover:text-rose-200 rounded-sm flex items-center justify-center transition-colors"
+            className="w-9 h-9 bg-[#141c2b] hover:bg-rose-500/20 border border-[#1f2b3e] hover:border-rose-500/50 text-slate-300 hover:text-rose-200 rounded-sm flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
           >
             <X className="w-4 h-4" />
           </button>
@@ -307,7 +307,7 @@ export const MatchdaySummaryModal: React.FC<MatchdaySummaryModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="h-9 px-3.5 bg-[#141c2b] hover:bg-[#1c273b] border border-[#1f2b3e] text-slate-200 rounded-sm font-mono text-xs font-bold transition-colors"
+            className="h-9 px-3.5 bg-[#141c2b] hover:bg-[#1c273b] border border-[#1f2b3e] text-slate-200 rounded-sm font-mono text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
           >
             CLOSE
           </button>
@@ -316,7 +316,7 @@ export const MatchdaySummaryModal: React.FC<MatchdaySummaryModalProps> = ({
             <button
               type="button"
               onClick={() => onStartBlitz('mixed')}
-              className="h-9 px-3.5 bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/60 text-violet-200 rounded-sm font-mono text-xs font-bold flex items-center gap-1.5 transition-colors"
+              className="h-9 px-3.5 bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/60 text-violet-200 rounded-sm font-mono text-xs font-bold flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/60"
             >
               <Zap className="w-3.5 h-3.5 text-amber-300" />
               <span>PLAY VAR BLITZ</span>
@@ -325,7 +325,7 @@ export const MatchdaySummaryModal: React.FC<MatchdaySummaryModalProps> = ({
             <button
               type="button"
               onClick={onStartNewMatchday}
-              className="h-9 px-4 bg-gradient-to-r from-cyan-500 to-[#00e5ff] hover:from-cyan-400 hover:to-cyan-300 border border-cyan-200 text-slate-950 rounded-sm font-display text-sm font-extrabold tracking-wider uppercase flex items-center gap-1.5 shadow-[0_0_18px_rgba(0,229,255,0.28)] transition-all"
+              className="h-9 px-4 bg-gradient-to-r from-cyan-500 to-[#00e5ff] hover:from-cyan-400 hover:to-cyan-300 border border-cyan-200 text-slate-950 rounded-sm font-display text-sm font-extrabold tracking-wider uppercase flex items-center gap-1.5 shadow-[0_0_18px_rgba(0,229,255,0.28)] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-200"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>START NEW MATCHDAY WEEKEND</span>

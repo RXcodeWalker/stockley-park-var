@@ -313,7 +313,7 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
             <button
               type="button"
               onClick={onOpenMatchdaySummary}
-              className={`px-2.5 py-1 rounded-sm border font-mono text-[10px] font-bold tracking-wider flex items-center gap-1.5 transition-colors ${
+              className={`px-2.5 py-1 rounded-sm border font-mono text-[10px] font-bold tracking-wider flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
                 mdReady
                   ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400 text-emerald-200 animate-pulse'
                   : 'bg-[#141c2b] hover:bg-cyan-500/15 border-[#1f2b3e] hover:border-cyan-400/50 text-cyan-300'
@@ -843,7 +843,7 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
             <button
               type="button"
               onClick={onReplayIncident}
-              className="h-9 px-3 bg-[#141c2b] hover:bg-[#1b263b] border border-[#1f2b3e] hover:border-slate-400 text-slate-200 rounded-sm font-mono text-xs font-bold flex items-center gap-1.5 transition-colors"
+              className="h-9 px-3 bg-[#141c2b] hover:bg-[#1b263b] border border-[#1f2b3e] hover:border-slate-400 text-slate-200 rounded-sm font-mono text-xs font-bold flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>REPLAY INCIDENT</span>
@@ -853,7 +853,7 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
               <button
                 type="button"
                 onClick={onShowProofIn3D}
-                className="h-9 px-3.5 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/75 text-emerald-200 rounded-sm font-mono text-xs font-extrabold tracking-wide flex items-center gap-1.5 shadow-[0_0_16px_rgba(16,185,129,0.22)] transition-all"
+                className="h-9 px-3.5 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/75 text-emerald-200 rounded-sm font-mono text-xs font-extrabold tracking-wide flex items-center gap-1.5 shadow-[0_0_16px_rgba(16,185,129,0.22)] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
               >
                 <Box className="w-3.5 h-3.5 text-emerald-300" />
                 <span>SHOW PROOF IN 3D</span>
@@ -864,7 +864,7 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
               <button
                 type="button"
                 onClick={onReplayStadiumReaction}
-                className="h-9 px-3 bg-[#141c2b] hover:bg-amber-500/15 border border-amber-500/45 text-amber-200 rounded-sm font-mono text-xs font-bold flex items-center gap-1.5 transition-colors"
+                className="h-9 px-3 bg-[#141c2b] hover:bg-amber-500/15 border border-amber-500/45 text-amber-200 rounded-sm font-mono text-xs font-bold flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
               >
                 <Tv className="w-3.5 h-3.5 text-[#ffb300]" />
                 <span>WATCH STADIUM</span>
@@ -874,7 +874,7 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
             <button
               type="button"
               onClick={onOpenCaseSelector}
-              className="h-9 px-3 bg-[#141c2b] hover:bg-[#1b263b] border border-[#1f2b3e] hover:border-cyan-500/50 text-slate-200 rounded-sm font-mono text-xs font-bold flex items-center gap-1.5 transition-colors"
+              className="h-9 px-3 bg-[#141c2b] hover:bg-[#1b263b] border border-[#1f2b3e] hover:border-cyan-500/50 text-slate-200 rounded-sm font-mono text-xs font-bold flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
             >
               <FolderOpen className="w-3.5 h-3.5 text-[#00e5ff]" />
               <span>ALL CASES</span>
@@ -886,7 +886,7 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
               <button
                 type="button"
                 onClick={onOpenMatchdaySummary}
-                className={`h-9 px-3.5 rounded-sm border font-mono text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                className={`h-9 px-3.5 rounded-sm border font-mono text-xs font-bold flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
                   mdReady
                     ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400 text-emerald-200'
                     : 'bg-[#141c2b] hover:bg-[#1b263b] border-[#1f2b3e] text-slate-200'
@@ -901,7 +901,7 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
               <button
                 type="button"
                 onClick={onNextLiveWatch}
-                className="h-9 px-4 bg-rose-500/25 hover:bg-rose-500/35 border border-rose-300/70 text-rose-100 rounded-sm font-display text-base font-extrabold tracking-wider uppercase flex items-center gap-1.5 transition-all"
+                className="h-9 px-4 bg-rose-500/25 hover:bg-rose-500/35 border border-rose-300/70 text-rose-100 rounded-sm font-display text-base font-extrabold tracking-wider uppercase flex items-center gap-1.5 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
               >
                 <Eye className="w-4 h-4 text-rose-300" />
                 <span>NEXT LIVE WATCH</span>
@@ -912,7 +912,7 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
               <button
                 type="button"
                 onClick={onNextBlitz}
-                className="h-9 px-4 bg-violet-500/25 hover:bg-violet-500/35 border border-violet-300/70 text-violet-100 rounded-sm font-display text-base font-extrabold tracking-wider uppercase flex items-center gap-1.5 transition-all"
+                className="h-9 px-4 bg-violet-500/25 hover:bg-violet-500/35 border border-violet-300/70 text-violet-100 rounded-sm font-display text-base font-extrabold tracking-wider uppercase flex items-center gap-1.5 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300"
               >
                 <Zap className="w-4 h-4 text-[#ffb300]" />
                 <span>NEXT BLITZ CASE</span>
@@ -922,7 +922,7 @@ export const VerdictReportModal: React.FC<VerdictReportModalProps> = ({
             <button
               type="button"
               onClick={onNextIncident}
-              className="h-9 px-5 bg-gradient-to-r from-cyan-500 to-[#00e5ff] hover:from-cyan-400 hover:to-cyan-300 border border-cyan-200 text-slate-950 rounded-sm font-display text-base font-extrabold tracking-wider uppercase flex items-center gap-1.5 shadow-[0_0_20px_rgba(0,229,255,0.3)] transition-all"
+              className="h-9 px-5 bg-gradient-to-r from-cyan-500 to-[#00e5ff] hover:from-cyan-400 hover:to-cyan-300 border border-cyan-200 text-slate-950 rounded-sm font-display text-base font-extrabold tracking-wider uppercase flex items-center gap-1.5 shadow-[0_0_20px_rgba(0,229,255,0.3)] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-200"
             >
               <span>NEXT INCIDENT</span>
               <ArrowRight className="w-4 h-4" />

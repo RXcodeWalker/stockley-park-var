@@ -80,10 +80,10 @@ export const DecisionConsole: React.FC<DecisionConsoleProps> = ({
   const canSubmit = Boolean(selectedRuling) && !hasDisabledReason;
 
   return (
-    <section className="w-full flex-1 min-h-0 bg-[#0d121c] border border-[#1f2b3e] rounded-sm p-2.5 flex flex-col gap-2 select-none">
+    <section className="w-full flex-1 min-h-0 bg-[#0d121c] border border-[#1f2b3e] rounded-sm p-2 flex flex-col gap-1.5 select-none">
       {/* Top Box: ON-FIELD DECISION Summary Card */}
-      <div className="bg-[#06080d] border border-[#1f2b3e] rounded-sm p-2 shrink-0">
-        <div className="flex items-center justify-between gap-2 mb-1">
+      <div className="bg-[#06080d] border border-[#1f2b3e] rounded-sm px-2 py-1.5 shrink-0">
+        <div className="flex items-center justify-between gap-2 mb-0.5">
           <span className="font-mono text-[9px] font-bold tracking-widest text-amber-300 uppercase flex items-center gap-1">
             <AlertTriangle className="w-3 h-3" />
             ON-FIELD DECISION
@@ -101,12 +101,12 @@ export const DecisionConsole: React.FC<DecisionConsoleProps> = ({
         <div className="font-display text-base font-bold tracking-wide uppercase text-white leading-tight">
           {incident.onFieldCall.decision}
         </div>
-        <p className="font-sans text-[11px] text-slate-300 leading-snug mt-1">
+        <p className="font-sans text-[11px] text-slate-300 leading-snug mt-0.5">
           {incident.onFieldCall.detail}
         </p>
 
         {incident.appPhases && incident.appPhases.length > 0 && (
-          <div className="mt-2 pt-1.5 border-t border-violet-500/30 flex items-start gap-1.5">
+          <div className="mt-1.5 pt-1 border-t border-violet-500/30 flex items-start gap-1.5">
             <Layers className="w-3.5 h-3.5 text-violet-300 shrink-0 mt-0.5" />
             <div className="min-w-0">
               <div className="font-mono text-[9px] font-bold tracking-wider text-violet-200 uppercase">
@@ -144,7 +144,11 @@ export const DecisionConsole: React.FC<DecisionConsoleProps> = ({
         )}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 flex flex-col gap-1.5">
+      <div
+        role="radiogroup"
+        aria-label={isPro ? 'Official VAR ruling options' : 'Choose final VAR call'}
+        className="flex-1 min-h-0 overflow-y-auto pr-0.5 flex flex-col gap-1"
+      >
         {incident.rulingOptions.map((option) => {
           const isSelected = option.id === selectedRulingId;
           const badge = getActionBadge(option.actionType, isPro);
@@ -156,7 +160,7 @@ export const DecisionConsole: React.FC<DecisionConsoleProps> = ({
               role="radio"
               aria-checked={isSelected}
               onClick={() => onSelectRuling(option.id)}
-              className={`w-full text-left p-2 rounded-sm border transition-all flex items-start gap-2 ${
+              className={`w-full text-left px-2 py-1.5 rounded-sm border transition-all flex items-start gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
                 isSelected
                   ? 'bg-cyan-500/15 border-[#00e5ff] shadow-[0_0_12px_rgba(0,229,255,0.18)]'
                   : 'bg-[#06080d] border-[#1f2b3e] hover:bg-[#141c2b] hover:border-slate-500'
@@ -200,7 +204,7 @@ export const DecisionConsole: React.FC<DecisionConsoleProps> = ({
       </div>
 
       {/* Bottom: Disabled Reason Banner + Pro Telemetry Checklist + Transmit CTA */}
-      <div className="pt-1.5 border-t border-[#1f2b3e] flex flex-col gap-2 shrink-0">
+      <div className="pt-1.5 border-t border-[#1f2b3e] flex flex-col gap-1.5 shrink-0">
         {disabledReason && (
           <div
             role="status"
@@ -214,7 +218,7 @@ export const DecisionConsole: React.FC<DecisionConsoleProps> = ({
         )}
 
         {isPro && (
-          <div className="bg-[#06080d] border border-[#1f2b3e] rounded-sm px-2 py-1.5 flex flex-wrap items-center justify-between gap-1.5">
+          <div className="bg-[#06080d] border border-[#1f2b3e] rounded-sm px-2 py-1 flex flex-wrap items-center justify-between gap-1.5">
             <div className="flex items-center gap-1 font-mono text-[9px] font-bold uppercase text-slate-400">
               <ShieldCheck className="w-3 h-3 text-[#00e5ff]" />
               <span>TELEMETRY</span>
@@ -273,7 +277,7 @@ export const DecisionConsole: React.FC<DecisionConsoleProps> = ({
               onSubmitDecision(selectedRuling);
             }
           }}
-          className={`w-full py-2.5 px-3 rounded-sm border font-display text-base font-extrabold tracking-widest uppercase flex items-center justify-center gap-2 transition-all ${
+          className={`w-full py-2 px-3 rounded-sm border font-display text-base font-extrabold tracking-widest uppercase flex items-center justify-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${
             canSubmit
               ? 'bg-gradient-to-r from-cyan-500 to-[#00e5ff] hover:from-cyan-400 hover:to-cyan-300 border-cyan-200 text-slate-950 shadow-[0_0_20px_rgba(0,229,255,0.35)] cursor-pointer'
               : 'bg-[#141c2b] border-[#1f2b3e] text-slate-500 cursor-not-allowed'
