@@ -182,8 +182,30 @@ interface PitchWearSample {
 }
 
 /**
- * Evaluates penalty-box, 6-yard-box, goalmouth, spot, and directional cleat/slide-tackle wear
- * so diffuse, roughness, and normal maps share identical surface scuffs.
+ * Returns subtle cylinder-mower roller overlap seam [0..1] and parallel wheel-track
+ * compression [0..1] shared identically by diffuse, roughness, and normal maps.
+ */
+function sampleMowerTrack(stripeFrac: number): { rollerSeam: number; wheelTrack: number } {
+  const edgeDist = Math.min(stripeFrac, 1 - stripeFrac);
+  const rollerSeam = edgeDist < 0.022 ? (1 - edgeDist / 0.022) * 0.58 : 0;
+
+  let wheelTrack = 0;
+  const dOuter = Math.min(Math.abs(stripeFrac - 0.085), Math.abs(stripeFrac - 0.915));
+  if (dOuter < 0.019) {
+    const t = 1 - dOuter / 0.019;
+    wheelTrack = Math.max(wheelTrack, t * t * 0.85);
+  }
+  const dInner = Math.min(Math.abs(stripeFrac - 0.465), Math.abs(stripeFrac - 0.535));
+  if (dInner < 0.014) {
+    const t = 1 - dInner / 0.014;
+    wheelTrack = Math.max(wheelTrack, t * t * 0.52);
+  }
+  return { rollerSeam, wheelTrack };
+}
+
+/**
+ * Evaluates penalty-box, 6-yard-box, goalmouth, corner-flag, spot, and directional
+ * cleat/slide-tackle wear so diffuse, roughness, and normal maps share identical surface scuffs.
  */
 function samplePitchWear(
   worldX: number,
@@ -198,65 +220,82 @@ function samplePitchWear(
   let scuffDepth = 0;
 
   // Heavy goalmouth & keeper stance arc wear
-  const goalMouthDist = Math.hypot((absX - 50.85) * 0.72, absZ * 0.44);
-  const keeperArcDist = Math.hypot((absX - 51.65) * 0.88, absZ * 0.34);
-  if (goalMouthDist < 3.6) {
-    const falloff = 1 - goalMouthDist / 3.6;
-    const mottle = 0.5 + nClump * 0.34 + nBroad * 0.28;
-    wear = Math.max(wear, falloff * mottle * 0.82);
-    scuffDepth = Math.max(scuffDepth, falloff * 0.55);
-    if (keeperArcDist < 2.2) {
-      const kf = 1 - keeperArcDist / 2.2;
-      mud = Math.max(mud, kf * (0.48 + nClump * 0.42));
-      scuffDepth = Math.max(scuffDepth, kf * 0.85);
+  const goalMouthDist = Math.hypot((absX - 50.85) * 0.7, absZ * 0.42);
+  const keeperArcDist = Math.hypot((absX - 51.62) * 0.84, absZ * 0.31);
+  if (goalMouthDist < 3.9) {
+    const falloff = 1 - goalMouthDist / 3.9;
+    const mottle = 0.46 + nClump * 0.36 + nBroad * 0.28;
+    wear = Math.max(wear, falloff * mottle * 0.86);
+    scuffDepth = Math.max(scuffDepth, falloff * 0.62);
+    if (keeperArcDist < 2.45) {
+      const kf = 1 - keeperArcDist / 2.45;
+      mud = Math.max(mud, kf * (0.45 + nClump * 0.44));
+      scuffDepth = Math.max(scuffDepth, kf * 0.92);
     }
   }
 
   // Subtle traffic thinning across the 6-yard box
-  if (absX > 47.0 && absX < 52.35 && absZ < 9.16) {
-    const sixFade = Math.min(1, (absX - 47.0) / 3.0) * (1 - absZ / 11.2);
-    wear = Math.max(wear, sixFade * (0.16 + nClump * 0.16));
+  if (absX > 46.8 && absX < 52.38 && absZ < 9.35) {
+    const sixFade = Math.min(1, (absX - 46.8) / 3.0) * (1 - absZ / 11.4);
+    wear = Math.max(wear, sixFade * (0.18 + nClump * 0.16));
   }
 
   // Penalty spot & center spot wear
   const penSpotDist = Math.hypot(absX - PITCH.RIGHT_PENALTY_SPOT_X, absZ);
-  if (penSpotDist < 1.55) {
-    const pf = 1 - penSpotDist / 1.55;
-    wear = Math.max(wear, pf * (0.4 + nClump * 0.24));
-    scuffDepth = Math.max(scuffDepth, pf * 0.45);
-    if (penSpotDist < 0.55) {
-      mud = Math.max(mud, (1 - penSpotDist / 0.55) * 0.46);
+  if (penSpotDist < 1.72) {
+    const pf = 1 - penSpotDist / 1.72;
+    wear = Math.max(wear, pf * (0.46 + nClump * 0.26));
+    scuffDepth = Math.max(scuffDepth, pf * 0.54);
+    if (penSpotDist < 0.68) {
+      mud = Math.max(mud, (1 - penSpotDist / 0.68) * (0.52 + nClump * 0.22));
     }
   }
 
   const centerDist = Math.hypot(worldX, worldZ);
-  if (centerDist < 1.75) {
-    wear = Math.max(wear, (1 - centerDist / 1.75) * (0.24 + nClump * 0.16));
+  if (centerDist < 1.95) {
+    wear = Math.max(wear, (1 - centerDist / 1.95) * (0.28 + nClump * 0.18));
+    if (centerDist < 0.48) {
+      mud = Math.max(mud, (1 - centerDist / 0.48) * 0.26);
+    }
+  }
+
+  // Corner-flag quadrant scuffs & set-piece pivot wear
+  const cornerDist = Math.hypot(absX - 51.85, absZ - 33.35);
+  if (cornerDist < 2.2) {
+    const cf = 1 - cornerDist / 2.2;
+    wear = Math.max(wear, cf * (0.38 + nClump * 0.28));
+    scuffDepth = Math.max(scuffDepth, cf * 0.44);
+    if (cornerDist < 0.95) {
+      mud = Math.max(mud, (1 - cornerDist / 0.95) * (0.3 + nClump * 0.22));
+    }
   }
 
   // Technical area & assistant-referee patrol track
   if (
     worldZ < -32.6 &&
-    Math.abs(absX - 11.5) < 6.2 &&
-    Math.abs(worldZ + 33.45) < 0.78
+    Math.abs(absX - 11.5) < 6.4 &&
+    Math.abs(worldZ + 33.42) < 0.85
   ) {
-    const edgeFade = 1 - Math.abs(worldZ + 33.45) / 0.78;
-    wear = Math.max(wear, edgeFade * (0.3 + nClump * 0.2));
+    const edgeFade = 1 - Math.abs(worldZ + 33.42) / 0.85;
+    wear = Math.max(wear, edgeFade * (0.34 + nClump * 0.22));
+    if (edgeFade > 0.55) {
+      mud = Math.max(mud, (edgeFade - 0.55) * 0.42);
+    }
   }
   if (((worldX > 0 && worldZ > 32.8) || (worldX < 0 && worldZ < -32.8)) && absX < 51.8) {
-    const trackDist = Math.abs(absZ - 33.55);
-    if (trackDist < 0.58) {
-      wear = Math.max(wear, (1 - trackDist / 0.58) * (0.22 + nClump * 0.16));
+    const trackDist = Math.abs(absZ - 33.52);
+    if (trackDist < 0.62) {
+      wear = Math.max(wear, (1 - trackDist / 0.62) * (0.26 + nClump * 0.18));
     }
   }
 
   // Directional elongated cleat scuffs & slide-tackle streaks inside both penalty boxes
-  if (absX > 35.8 && absX < 52.3 && absZ < 19.6) {
+  if (absX > 35.6 && absX < 52.35 && absZ < 19.8) {
     const cellX = Math.floor(worldX * 1.9);
     const cellZ = Math.floor(worldZ * 1.9);
     const cellRand = fastHash2d(cellX + 17, cellZ + 41);
     const inSixYard = absX > 46.8 && absZ < 9.3;
-    const threshold = inSixYard ? 0.76 : 0.84;
+    const threshold = inSixYard ? 0.74 : 0.83;
 
     if (cellRand > threshold) {
       const ang = (fastHash2d(cellX - 31, cellZ + 89) - 0.5) * 1.8;
@@ -267,12 +306,12 @@ function samplePitchWear(
       const ru = lu * ca - lv * sa;
       const rv = lu * sa + lv * ca;
       // Elongated skid mark profile
-      const scuffDist = Math.hypot(ru * 0.95, rv * 3.1);
-      if (scuffDist < 0.34) {
-        const w = (1 - scuffDist / 0.34) * (inSixYard ? 0.46 : 0.34);
+      const scuffDist = Math.hypot(ru * 0.92, rv * 3.0);
+      if (scuffDist < 0.35) {
+        const w = (1 - scuffDist / 0.35) * (inSixYard ? 0.5 : 0.36);
         wear = Math.max(wear, w);
-        mud = Math.max(mud, w * (inSixYard ? 0.58 : 0.42));
-        scuffDepth = Math.max(scuffDepth, w * 1.15);
+        mud = Math.max(mud, w * (inSixYard ? 0.62 : 0.45));
+        scuffDepth = Math.max(scuffDepth, w * 1.2);
       }
     }
   }
@@ -287,7 +326,7 @@ function samplePitchWear(
  * - canvas Y [0..H] -> world Z [-34.0..+34.0]
  */
 export function createPitchDiffuseTexture(): THREE.CanvasTexture {
-  const key = 'pitch_diffuse_2048x1024_v3';
+  const key = 'pitch_diffuse_2048x1024_v4';
   const cached = textureCache.get(key);
   if (cached) return cached;
 
@@ -320,80 +359,109 @@ export function createPitchDiffuseTexture(): THREE.CanvasTexture {
       const xBand = Math.floor(stripePos) % 2;
       const stripeFrac = stripePos - Math.floor(stripePos);
 
-      // Subtle roller overlap transition at stripe edges
-      const edgeDist = Math.min(stripeFrac, 1 - stripeFrac);
-      const rollerSeam = edgeDist < 0.025 ? (1 - edgeDist / 0.025) * 0.45 : 0;
+      // Shared roller overlap seam and parallel mower wheel tracks
+      const { rollerSeam, wheelTrack } = sampleMowerTrack(stripeFrac);
 
-      // Rich broadcast Premier League turf greens (stronger two-tone directional contrast)
-      let r = xBand === 0 ? 25 : 41;
-      let g = xBand === 0 ? 96 : 132;
-      let b = xBand === 0 ? 39 : 51;
+      // Natural Premier League desaturated ryegrass olive-green palette (#3d5c2b .. #4d6e35)
+      // Believable directional contrast without cartoon neon checkerboard
+      let r = xBand === 0 ? 59 : 77;
+      let g = xBand === 0 ? 90 : 110;
+      let b = xBand === 0 ? 42 : 53;
 
       if (rollerSeam > 0) {
-        r -= rollerSeam * 5;
-        g -= rollerSeam * 12;
-        b -= rollerSeam * 4;
+        r -= rollerSeam * 8;
+        g -= rollerSeam * 11;
+        b -= rollerSeam * 6;
       }
 
-      // Subtle cross-cut weave
+      if (wheelTrack > 0) {
+        r -= wheelTrack * 5.5;
+        g -= wheelTrack * 7.2;
+        b -= wheelTrack * 3.8;
+      }
+
+      // Very subtle cross-cut roller weave
       if (zBand === 1) {
         r += 2;
-        g += 5;
-        b += 2;
+        g += 3.2;
+        b += 1.4;
       }
 
-      // Multi-scale soil, clump & anisotropic blade micro-variation
-      const nBroad = valueNoise2d(worldX * 0.19, worldZ * 0.19);
-      const nClump = valueNoise2d(worldX * 1.15 + 13.7, worldZ * 1.15 + 7.3);
+      // Multi-frequency organic soil, drainage, clump & anisotropic blade micro-variation
+      const nMacro = valueNoise2d(worldX * 0.085 - 4.1, worldZ * 0.085 + 9.2);
+      const nBroad = valueNoise2d(worldX * 0.21, worldZ * 0.21);
+      const nClump = valueNoise2d(worldX * 1.18 + 13.7, worldZ * 1.18 + 7.3);
+      const nMicroClump = valueNoise2d(worldX * 3.2 - 5.4, worldZ * 3.2 + 11.8);
       const nBlade = fastHash2d(px, py >> 1);
       const nFine = fastHash2d(px + 511, py + 239);
       const nLoamSpeck = fastHash2d(px * 3 + 19, py * 3 + 73);
+      const nFlake = fastHash2d(px * 2 + 107, py * 2 + 313);
 
-      const macroShift = (nBroad - 0.5) * 14 + (nClump - 0.5) * 12;
-      const grain = (nFine - 0.5) * 20 + (nBlade - 0.5) * 16;
-      r += (macroShift + grain) * 0.46;
-      g += macroShift * 0.92 + grain * 1.08;
-      b += (macroShift + grain) * 0.34;
-
-      // Subtle warm fescue clumps and tiny soil specks peeking between blades
-      if (nClump > 0.72) {
-        const w = (nClump - 0.72) * 0.55;
-        r += w * 18;
-        g += w * 10;
-        b -= w * 4;
+      // Subtle cool damp shadow tint in broad troughs vs warm fescue sun-like lift
+      if (nMacro < 0.42) {
+        const damp = (0.42 - nMacro) / 0.42;
+        r -= damp * 5.5;
+        g -= damp * 4.0;
+        b += damp * 2.5;
+      } else if (nMacro > 0.62) {
+        const dry = (nMacro - 0.62) / 0.38;
+        r += dry * 6.5;
+        g += dry * 3.5;
+        b -= dry * 2.5;
       }
-      if (nLoamSpeck < 0.045) {
-        const loamMix = 0.28 + nClump * 0.22;
-        r = r * (1 - loamMix) + 52 * loamMix;
-        g = g * (1 - loamMix) + 42 * loamMix;
-        b = b * (1 - loamMix) + 27 * loamMix;
+
+      const macroShift = (nBroad - 0.5) * 14 + (nClump - 0.5) * 13 + (nMicroClump - 0.5) * 9;
+      const grain = (nFine - 0.5) * 20 + (nBlade - 0.5) * 14;
+      r += macroShift * 0.62 + grain * 0.56;
+      g += macroShift * 0.84 + grain * 0.78;
+      b += macroShift * 0.40 + grain * 0.34;
+
+      // Subtle warm straw/fescue clumps & tiny natural loam soil peeking between blades
+      if (nClump > 0.69) {
+        const w = (nClump - 0.69) * 0.68;
+        r += w * 24;
+        g += w * 14;
+        b -= w * 5;
+      }
+      if (nLoamSpeck < 0.055) {
+        const loamMix = 0.24 + nClump * 0.26;
+        r = r * (1 - loamMix) + 64 * loamMix;
+        g = g * (1 - loamMix) + 52 * loamMix;
+        b = b * (1 - loamMix) + 34 * loamMix;
       }
 
       const { wear, mud } = samplePitchWear(worldX, worldZ, nClump, nBroad);
       if (wear > 0) {
         // Worn dry straw-olive turf tint
-        r = r * (1 - wear) + 98 * wear;
-        g = g * (1 - wear) + 89 * wear;
-        b = b * (1 - wear) + 50 * wear;
+        const wearW = Math.min(1, wear);
+        r = r * (1 - wearW) + 114 * wearW;
+        g = g * (1 - wearW) + 101 * wearW;
+        b = b * (1 - wearW) + 62 * wearW;
       }
       if (mud > 0) {
-        // Deep damp loam / cleat tear
-        r = r * (1 - mud) + 58 * mud;
-        g = g * (1 - mud) + 43 * mud;
-        b = b * (1 - mud) + 28 * mud;
+        // Soft natural damp brown loam peeking around heavy footfall areas
+        const mudW = Math.min(1, mud);
+        const loamR = 66 + (nMicroClump - 0.5) * 14;
+        const loamG = 52 + (nMicroClump - 0.5) * 10;
+        const loamB = 34 + (nMicroClump - 0.5) * 8;
+        r = r * (1 - mudW) + loamR * mudW;
+        g = g * (1 - mudW) + loamG * mudW;
+        b = b * (1 - mudW) + loamB * mudW;
       }
 
-      // Crisp chalk lines with organic blade bleed-through & edge grain
+      // Realistic chalk lines with slight paint flaking, organic blade poke-through & traffic grime
       const chalkRaw = chalkMask[rowOff + px] / 255;
       if (chalkRaw > 0.01) {
-        const bladePoke = nFine * 0.22 + (nClump - 0.5) * 0.16;
-        const chalkEdgeBreak = chalkRaw < 0.92 ? Math.max(0, chalkRaw - bladePoke * 0.65) : chalkRaw;
-        const chalkAlpha = Math.max(0, Math.min(1, chalkEdgeBreak * (0.9 + nBlade * 0.12)));
-        // Slight warm-white pitch paint tint with tiny turf wear in high-traffic spots
-        const wearTint = 1 - wear * 0.18 - mud * 0.28;
-        const cr = 240 * wearTint + 96 * (1 - wearTint);
-        const cg = 245 * wearTint + 92 * (1 - wearTint);
-        const cb = 241 * wearTint + 74 * (1 - wearTint);
+        const bladePoke = nFine * 0.25 + (nMicroClump - 0.5) * 0.22;
+        const edgeBreak = chalkRaw < 0.9 ? Math.max(0, chalkRaw - bladePoke * 0.72) : chalkRaw;
+        const flakeDip = nFlake < 0.13 ? 0.68 + nFine * 0.16 : 1.0;
+        const trafficChip = wear > 0.35 && nFlake < wear * 0.42 ? 0.55 : 1.0;
+        const chalkAlpha = Math.max(0, Math.min(1, edgeBreak * flakeDip * trafficChip * (0.9 + nBlade * 0.1)));
+
+        const wearTint = 1 - Math.min(0.45, wear * 0.24 + mud * 0.34);
+        const cr = (228 + (nFine - 0.5) * 12) * wearTint + 102 * (1 - wearTint);
+        const cg = (232 + (nFine - 0.5) * 12) * wearTint + 96 * (1 - wearTint);
+        const cb = (224 + (nFine - 0.5) * 11) * wearTint + 74 * (1 - wearTint);
         r = r * (1 - chalkAlpha) + cr * chalkAlpha;
         g = g * (1 - chalkAlpha) + cg * chalkAlpha;
         b = b * (1 - chalkAlpha) + cb * chalkAlpha;
@@ -415,10 +483,10 @@ export function createPitchDiffuseTexture(): THREE.CanvasTexture {
 
 /**
  * High-resolution 2048x1024 dewy grass roughness map matching mowed stripes,
- * matte chalk markings, soil/clump micro-contrast, and penalty-box wear.
+ * mower wheel tracks, matte chalk markings with flaking variation, and footfall wear.
  */
 export function createPitchRoughnessTexture(): THREE.CanvasTexture {
-  const key = 'pitch_roughness_2048x1024_v3';
+  const key = 'pitch_roughness_2048x1024_v4';
   const cached = textureCache.get(key);
   if (cached) return cached;
 
@@ -446,16 +514,34 @@ export function createPitchRoughnessTexture(): THREE.CanvasTexture {
       const worldX = (xNorm - 0.5) * PITCH.LENGTH;
       const stripePos = xNorm * stripeCountX;
       const xBand = Math.floor(stripePos) % 2;
+      const stripeFrac = stripePos - Math.floor(stripePos);
 
-      // Stronger directional mowed grass specular contrast for floodlight sheen
-      let rough = xBand === 0 ? 124 : 178;
+      const { rollerSeam, wheelTrack } = sampleMowerTrack(stripeFrac);
 
-      const nBroad = valueNoise2d(worldX * 0.19, worldZ * 0.19);
-      const nClump = valueNoise2d(worldX * 1.15 + 13.7, worldZ * 1.15 + 7.3);
+      // Believable mowed grass sheen contrast (less plastic than extreme swing)
+      let rough = xBand === 0 ? 146 : 186;
+      // Compressed roller seams & wheel tracks lay flat -> subtly tighter specular sheen
+      rough -= rollerSeam * 14 + wheelTrack * 18;
+
+      const nMacro = valueNoise2d(worldX * 0.085 - 4.1, worldZ * 0.085 + 9.2);
+      const nBroad = valueNoise2d(worldX * 0.21, worldZ * 0.21);
+      const nClump = valueNoise2d(worldX * 1.18 + 13.7, worldZ * 1.18 + 7.3);
+      const nMicroClump = valueNoise2d(worldX * 3.2 - 5.4, worldZ * 3.2 + 11.8);
       const nBlade = fastHash2d(px, py >> 1);
       const nFine = fastHash2d(px + 511, py + 239);
+      const nFlake = fastHash2d(px * 2 + 107, py * 2 + 313);
 
-      rough += (nFine - 0.5) * 34 + (nBlade - 0.5) * 20 + (nClump - 0.5) * 22 + (nBroad - 0.5) * 14;
+      // Broad damp patches slightly glossier under floodlights
+      if (nMacro < 0.42) {
+        rough -= ((0.42 - nMacro) / 0.42) * 18;
+      }
+
+      rough +=
+        (nFine - 0.5) * 32 +
+        (nBlade - 0.5) * 18 +
+        (nMicroClump - 0.5) * 16 +
+        (nClump - 0.5) * 20 +
+        (nBroad - 0.5) * 14;
 
       const { wear, mud } = samplePitchWear(worldX, worldZ, nClump, nBroad);
       if (wear > 0) {
@@ -463,18 +549,20 @@ export function createPitchRoughnessTexture(): THREE.CanvasTexture {
         rough = rough * (1 - wear * 0.72) + 232 * (wear * 0.72);
       }
       if (mud > 0) {
-        // Damp compressed mud catches slightly tighter wet specular streaks
-        rough = rough * (1 - mud * 0.65) + 116 * (mud * 0.65);
+        // Damp compressed loam catches slightly tighter wet specular streaks
+        rough = rough * (1 - mud * 0.62) + 124 * (mud * 0.62);
       }
 
-      // Painted chalk lines are distinctly matte & gritty
+      // Painted chalk lines are matte & gritty with flaking variation
       const chalkRaw = chalkMask[rowOff + px] / 255;
       if (chalkRaw > 0.05) {
-        const chalkRough = 238 + (nFine - 0.5) * 14;
-        rough = rough * (1 - chalkRaw) + chalkRough * chalkRaw;
+        const flakeMask = nFlake < 0.13 ? 0.58 : 1.0;
+        const chalkRough = 234 + (nFine - 0.5) * 22 + (nMicroClump - 0.5) * 14;
+        const mixAmt = chalkRaw * flakeMask;
+        rough = rough * (1 - mixAmt) + chalkRough * mixAmt;
       }
 
-      const v = Math.max(82, Math.min(250, Math.round(rough)));
+      const v = Math.max(92, Math.min(252, Math.round(rough)));
       const idx = (rowOff + px) * 4;
       data[idx] = v;
       data[idx + 1] = v;
@@ -1621,7 +1709,7 @@ export function createGoalNetTexture(): THREE.CanvasTexture {
  * and subtly compressed chalk markings.
  */
 export function createPitchNormalTexture(): THREE.CanvasTexture {
-  const key = 'pitch_normal_2048x1024_v3';
+  const key = 'pitch_normal_2048x1024_v4';
   const cached = textureCache.get(key);
   if (cached) return cached;
 
@@ -1637,33 +1725,56 @@ export function createPitchNormalTexture(): THREE.CanvasTexture {
 
   const chalkMask = getPitchChalkMask();
   const heights = new Float32Array(W * H);
+  const stripeCountX = 20;
 
   for (let py = 0; py < H; py++) {
     const rowOff = py * W;
     const worldZ = (py / H - 0.5) * PITCH.WIDTH;
 
     for (let px = 0; px < W; px++) {
-      const worldX = (px / W - 0.5) * PITCH.LENGTH;
-      const nBroad = valueNoise2d(worldX * 0.19, worldZ * 0.19);
-      const nClump = valueNoise2d(worldX * 1.15 + 13.7, worldZ * 1.15 + 7.3);
+      const xNorm = px / W;
+      const worldX = (xNorm - 0.5) * PITCH.LENGTH;
+      const stripePos = xNorm * stripeCountX;
+      const stripeFrac = stripePos - Math.floor(stripePos);
+
+      const nBroad = valueNoise2d(worldX * 0.21, worldZ * 0.21);
+      const nClump = valueNoise2d(worldX * 1.18 + 13.7, worldZ * 1.18 + 7.3);
+      const nMicroClump = valueNoise2d(worldX * 3.2 - 5.4, worldZ * 3.2 + 11.8);
       const nBlade = fastHash2d(px, py >> 1);
       const nFine = fastHash2d(px + 511, py + 239);
+      const nFlake = fastHash2d(px * 2 + 107, py * 2 + 313);
 
       const bladeRidge =
-        Math.sin(px * 1.24 + nClump * 4.5) * 0.34 +
-        Math.cos(py * 1.48 + nFine * 2.1) * 0.28;
+        Math.sin(px * 1.28 + nClump * 4.6) * 0.38 +
+        Math.cos(py * 1.52 + nFine * 2.4) * 0.32;
 
-      let h = nFine * 0.5 + nBlade * 0.28 + nClump * 0.34 + bladeRidge * 0.38;
+      let h =
+        nFine * 0.54 +
+        nBlade * 0.30 +
+        nMicroClump * 0.26 +
+        nClump * 0.38 +
+        bladeRidge * 0.44;
+
+      // Subtle mower roller overlap seam & parallel wheel-track depressions
+      const { rollerSeam, wheelTrack } = sampleMowerTrack(stripeFrac);
+      if (rollerSeam > 0) {
+        h -= rollerSeam * 0.28;
+      }
+      if (wheelTrack > 0) {
+        h -= wheelTrack * 0.34;
+      }
 
       const { scuffDepth } = samplePitchWear(worldX, worldZ, nClump, nBroad);
       if (scuffDepth > 0) {
-        h -= scuffDepth * 0.72;
+        h -= scuffDepth * 0.88;
       }
 
-      // Painted chalk sits slightly flattened on top of turf blades
+      // Painted chalk sits slightly flattened on top of turf blades with gritty flaking pits
       const chalkRaw = chalkMask[rowOff + px] / 255;
       if (chalkRaw > 0.05) {
-        h = h * (1 - chalkRaw * 0.58) + (0.62 + (nFine - 0.5) * 0.22) * (chalkRaw * 0.58);
+        const flakePit = nFlake < 0.13 ? -0.18 : 0.0;
+        const chalkH = 0.66 + (nFine - 0.5) * 0.26 + flakePit;
+        h = h * (1 - chalkRaw * 0.54) + chalkH * (chalkRaw * 0.54);
       }
 
       heights[rowOff + px] = h;
@@ -1672,9 +1783,8 @@ export function createPitchNormalTexture(): THREE.CanvasTexture {
 
   const img = ctx.createImageData(W, H);
   const data = img.data;
-  const stripeCountX = 20;
   const stripeCountZ = 14;
-  const microStrength = 0.96;
+  const microStrength = 1.32;
 
   for (let py = 0; py < H; py++) {
     const zNorm = py / H;
@@ -1701,19 +1811,23 @@ export function createPitchNormalTexture(): THREE.CanvasTexture {
       const hUp = heights[pyUp * W + px];
       const hDn = heights[pyDn * W + px];
 
-      // Flatten grass blade relief inside worn goalmouth & penalty spot regions
-      const goalMouthDist = Math.hypot((absX - 50.85) * 0.72, absZ * 0.44);
+      // Flatten grass blade relief inside heavily worn goalmouth, penalty spot & corner regions
+      const goalMouthDist = Math.hypot((absX - 50.85) * 0.7, absZ * 0.42);
       const penSpotDist = Math.hypot(absX - PITCH.RIGHT_PENALTY_SPOT_X, absZ);
-      let wearFlatten = goalMouthDist < 3.4 ? 1 - (1 - goalMouthDist / 3.4) * 0.52 : 1.0;
-      if (penSpotDist < 1.3) {
-        wearFlatten = Math.min(wearFlatten, 1 - (1 - penSpotDist / 1.3) * 0.38);
+      const cornerDist = Math.hypot(absX - 51.85, absZ - 33.35);
+      let wearFlatten = goalMouthDist < 3.6 ? 1 - (1 - goalMouthDist / 3.6) * 0.5 : 1.0;
+      if (penSpotDist < 1.45) {
+        wearFlatten = Math.min(wearFlatten, 1 - (1 - penSpotDist / 1.45) * 0.36);
+      }
+      if (cornerDist < 1.7) {
+        wearFlatten = Math.min(wearFlatten, 1 - (1 - cornerDist / 1.7) * 0.28);
       }
 
       // Smoothly transition roller lean across stripe boundary
-      const edgeBlend = Math.min(1, Math.min(stripeFrac, 1 - stripeFrac) / 0.03);
+      const edgeBlend = Math.min(1, Math.min(stripeFrac, 1 - stripeFrac) / 0.028);
       const dirSign = xBand === 0 ? 1 : -1;
-      const mowBiasX = dirSign * 0.24 * edgeBlend * wearFlatten;
-      const mowBiasY = (zBand === 0 ? 0.07 : -0.07) * wearFlatten;
+      const mowBiasX = dirSign * 0.22 * edgeBlend * wearFlatten;
+      const mowBiasY = (zBand === 0 ? 0.06 : -0.06) * wearFlatten;
 
       let nx = (hL - hR) * microStrength * wearFlatten + mowBiasX;
       let ny = (hDn - hUp) * microStrength * wearFlatten + mowBiasY;
@@ -2408,3 +2522,317 @@ export function createGltBadgeTexture(
   textureCache.set(key, tex);
   return tex;
 }
+
+/**
+ * Seamless 512x512 dark cooler artificial 3G/4G perimeter run-off turf texture.
+ * Distinct shorter pile and rubber crumb infill speckle so it separates cleanly from
+ * the natural ryegrass playing surface.
+ */
+export function createRunoffTurfTexture(): THREE.CanvasTexture {
+  const key = 'runoff_turf_512_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 512;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+
+  for (let py = 0; py < S; py++) {
+    for (let px = 0; px < S; px++) {
+      // Seamless periodic noise via trigonometric wrap coordinates
+      const u = (px / S) * Math.PI * 2;
+      const v = (py / S) * Math.PI * 2;
+      const nMacro =
+        Math.sin(u * 2 + Math.cos(v * 2)) * 0.25 +
+        Math.cos(v * 3 - Math.sin(u * 2)) * 0.2 +
+        0.5;
+      const nFine = fastHash2d(px + 97, py + 211);
+      const nCrumb = fastHash2d(px * 3 + 17, py * 3 + 53);
+
+      // Cooler, slightly darker synthetic olive-slate turf (#263a26 .. #324930)
+      let r = 40 + (nMacro - 0.5) * 8 + (nFine - 0.5) * 16;
+      let g = 61 + (nMacro - 0.5) * 11 + (nFine - 0.5) * 18;
+      let b = 39 + (nMacro - 0.5) * 7 + (nFine - 0.5) * 13;
+
+      // Subtle black rubber infill crumb specks typical of artificial perimeter turf
+      if (nCrumb < 0.085) {
+        r *= 0.62;
+        g *= 0.64;
+        b *= 0.66;
+      }
+
+      // Faint synthetic seam stitch every 256px
+      if (px % 256 === 0 || px % 256 === 1) {
+        r -= 6;
+        g -= 8;
+        b -= 5;
+      }
+
+      const idx = (py * S + px) * 4;
+      data[idx] = Math.max(0, Math.min(255, Math.round(r)));
+      data[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+      data[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(16, 11);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Matching 512x512 roughness map for synthetic run-off turf (uniformly shorter matte pile).
+ */
+export function createRunoffTurfRoughnessTexture(): THREE.CanvasTexture {
+  const key = 'runoff_turf_rough_512_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 512;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let py = 0; py < S; py++) {
+    for (let px = 0; px < S; px++) {
+      const nFine = fastHash2d(px + 97, py + 211);
+      const nCrumb = fastHash2d(px * 3 + 17, py * 3 + 53);
+      let rough = 204 + (nFine - 0.5) * 32;
+      if (nCrumb < 0.085) rough -= 28;
+      const v = Math.max(145, Math.min(246, Math.round(rough)));
+      const idx = (py * S + px) * 4;
+      data[idx] = v;
+      data[idx + 1] = v;
+      data[idx + 2] = v;
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(16, 11);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Seamless 512x512 weathered stadium perimeter concrete/tarmac apron texture.
+ */
+export function createConcreteApronTexture(): THREE.CanvasTexture {
+  const key = 'concrete_apron_512_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 512;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let py = 0; py < S; py++) {
+    for (let px = 0; px < S; px++) {
+      const u = (px / S) * Math.PI * 2;
+      const v = (py / S) * Math.PI * 2;
+      const nBroad = Math.sin(u * 2 + 0.6) * Math.cos(v * 2 - 0.4) * 0.5 + 0.5;
+      const nGrain = fastHash2d(px + 313, py + 79);
+      const nSpeck = fastHash2d(px * 2 + 11, py * 2 + 43);
+
+      let lum = 28 + (nBroad - 0.5) * 9 + (nGrain - 0.5) * 11;
+      if (nSpeck > 0.94) lum += 7;
+      if (nSpeck < 0.05) lum -= 6;
+
+      // Subtle concrete expansion joint lines
+      if (px < 2 || py < 2 || px === 256 || py === 256) {
+        lum -= 10;
+      }
+
+      const idx = (py * S + px) * 4;
+      data[idx] = Math.max(8, Math.min(80, Math.round(lum * 0.92)));
+      data[idx + 1] = Math.max(10, Math.min(86, Math.round(lum * 0.98)));
+      data[idx + 2] = Math.max(14, Math.min(96, Math.round(lum * 1.12)));
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(18, 14);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * 512x128 recessed concrete drainage channel & slotted cast-iron gutter grate texture.
+ */
+export function createDrainageGrateTexture(repeatX: number): THREE.CanvasTexture {
+  const key = `drainage_grate_512x128_v1_${repeatX}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 512;
+  const H = 128;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  // Outer weathered concrete curb lips (top & bottom bands)
+  ctx.fillStyle = '#474f57';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#3b424a';
+  ctx.fillRect(0, 0, W, 24);
+  ctx.fillRect(0, H - 24, W, 24);
+
+  // Subtle concrete noise flecks on lips
+  for (let i = 0; i < 650; i++) {
+    const x = fastHash2d(i * 13, 19) * W;
+    const y = fastHash2d(i * 7, 41) < 0.5 ? fastHash2d(i, 23) * 22 : H - fastHash2d(i, 29) * 22;
+    const shade = 52 + Math.floor(fastHash2d(i, 61) * 34);
+    ctx.fillStyle = `rgb(${shade},${shade + 4},${shade + 8})`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // Recessed shadow bevel along curb edges
+  ctx.fillStyle = '#181e24';
+  ctx.fillRect(0, 22, W, 6);
+  ctx.fillRect(0, H - 28, W, 6);
+
+  // Metallic grate deck
+  ctx.fillStyle = '#2d353e';
+  ctx.fillRect(0, 28, W, H - 56);
+
+  // Crisp slotted drainage openings (two parallel slot banks + center spine)
+  const slotWidth = 10;
+  const slotPitch = 20;
+  for (let x = 6; x < W; x += slotPitch) {
+    ctx.fillStyle = '#070a0d';
+    ctx.fillRect(x, 34, slotWidth, 24);
+    ctx.fillRect(x, 70, slotWidth, 24);
+
+    // Subtle metallic lip catchlight
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.25)';
+    ctx.fillRect(x, 33, slotWidth, 1.5);
+    ctx.fillRect(x, 69, slotWidth, 1.5);
+  }
+
+  // Section joint seam every 256px
+  ctx.fillStyle = '#11161c';
+  ctx.fillRect(0, 0, 3, H);
+  ctx.fillRect(256, 0, 3, H);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.repeat.set(repeatX, 1);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * 512x256 woven blue/charcoal synthetic technical area apron texture with crisp
+ * off-white/grey border markings and subtle coaches' footfall scuffing.
+ */
+export function createTechnicalApronTexture(): THREE.CanvasTexture {
+  const key = 'technical_apron_512x256_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 512;
+  const H = 256;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  // Deep woven charcoal-navy synthetic track base
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, '#1f2d3e');
+  grad.addColorStop(0.16, '#233447');
+  grad.addColorStop(0.84, '#1d2b3b');
+  grad.addColorStop(1, '#182330');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Fine woven diamond/knit tread grain
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.08)';
+  for (let y = 0; y < H; y += 6) {
+    const off = (y / 6) % 2 === 0 ? 0 : 3;
+    for (let x = off; x < W; x += 6) {
+      ctx.fillRect(x, y, 2, 2);
+    }
+  }
+  ctx.fillStyle = 'rgba(10, 15, 24, 0.22)';
+  for (let y = 2; y < H; y += 6) {
+    const off = (y / 6) % 2 === 0 ? 3 : 0;
+    for (let x = off; x < W; x += 6) {
+      ctx.fillRect(x, y, 2, 2);
+    }
+  }
+
+  // Subtle boot scuff wear down the middle pacing lane
+  for (let i = 0; i < 28; i++) {
+    const sx = 64 + fastHash2d(i * 17, 5) * (W - 128);
+    const sy = 56 + fastHash2d(i * 29, 11) * (H - 112);
+    const sr = 18 + fastHash2d(i, 47) * 34;
+    const scuff = ctx.createRadialGradient(sx, sy, 2, sx, sy, sr);
+    scuff.addColorStop(0, 'rgba(148, 163, 184, 0.09)');
+    scuff.addColorStop(1, 'rgba(148, 163, 184, 0)');
+    ctx.fillStyle = scuff;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, sr * 1.4, sr * 0.65, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Subtle grey/white outer trim border & dashed pacing ticks
+  ctx.strokeStyle = 'rgba(218, 224, 232, 0.72)';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(12, 12, W - 24, H - 24);
+
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([12, 12]);
+  ctx.beginPath();
+  ctx.moveTo(26, H - 28);
+  ctx.lineTo(W - 26, H - 28);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+  textureCache.set(key, tex);
+  return tex;
+}
+

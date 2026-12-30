@@ -270,9 +270,9 @@ export const TurfEffects3D: React.FC<TurfEffects3DProps> = ({
     const divotMesh = divotMeshRef.current;
     if (divotMesh) {
       const rng = seededRng(88421);
-      const loamDark = new THREE.Color('#2c1c10');
-      const soilMid = new THREE.Color('#47301c');
-      const turfMoss = new THREE.Color('#295922');
+      const loamDark = new THREE.Color('#2d2116');
+      const soilMid = new THREE.Color('#4c3a27');
+      const turfMoss = new THREE.Color('#3d542b');
       const tmp = new THREE.Color();
 
       for (let i = 0; i < DIVOT_POOL_SIZE; i++) {
@@ -291,17 +291,18 @@ export const TurfEffects3D: React.FC<TurfEffects3DProps> = ({
     const bladeMesh = bladeMeshRef.current;
     if (bladeMesh) {
       const rng = seededRng(44107);
-      const darkGrass = new THREE.Color('#1a5e25');
-      const freshGrass = new THREE.Color('#3c9e44');
-      const straw = new THREE.Color('#6f7b3a');
+      const darkGrass = new THREE.Color('#365226');
+      const freshGrass = new THREE.Color('#4f7036');
+      const straw = new THREE.Color('#8e7e46');
       const tmp = new THREE.Color();
 
       for (let i = 0; i < BLADE_POOL_SIZE; i++) {
         const r = rng();
-        if (r < 0.8) {
+        if (r < 0.88) {
           tmp.lerpColors(darkGrass, freshGrass, rng());
         } else {
-          tmp.lerpColors(freshGrass, straw, 0.35 + rng() * 0.55);
+          // ~12% golden-brown dry fescue blades matching pitch micro-variation
+          tmp.lerpColors(freshGrass, straw, 0.42 + rng() * 0.55);
         }
         bladeMesh.setColorAt(i, tmp);
       }

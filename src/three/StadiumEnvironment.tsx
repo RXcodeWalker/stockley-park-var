@@ -21,6 +21,8 @@ import {
 import {
   createAnamorphicFlareTexture,
   createCameraFlashSpriteTexture,
+  createConcreteApronTexture,
+  createDrainageGrateTexture,
   createGoalNetTexture,
   createJumbotronTexture,
   createLedBoardTexture,
@@ -28,7 +30,10 @@ import {
   createPitchNormalTexture,
   createPitchRoughnessTexture,
   createRraMonitorTexture,
+  createRunoffTurfRoughnessTexture,
+  createRunoffTurfTexture,
   createSoftGlowSpriteTexture,
+  createTechnicalApronTexture,
   createTierBannerTexture,
 } from './textures';
 import {
@@ -92,9 +97,10 @@ interface NetMeshBufferData {
 }
 
 interface CornerFlagBufferData {
-  geometry: THREE.PlaneGeometry;
+  geometry: THREE.BufferGeometry;
   baseX: Float32Array;
   baseY: Float32Array;
+  uFactor: Float32Array;
 }
 
 const FLASH_COUNT = 148;
@@ -866,6 +872,7 @@ const GRASS_TUFT_VERTEX_SHADER = /* glsl */ `
   varying float vWear;
   varying vec3 vTint;
   varying float vBladeSeed;
+  varying float vTuftPhase;
   varying float vDistFade;
 
   void main() {
@@ -885,15 +892,15 @@ const GRASS_TUFT_VERTEX_SHADER = /* glsl */ `
     float gustWave = sin(uTime * 1.9 + instRoot.x * 0.28 + instRoot.z * 0.22 + aTuftData.z * 0.6);
     float flutter = sin(uTime * 4.4 + instRoot.x * 1.15 - instRoot.z * 0.85 + aBladeSeed * 6.2831);
     float crossWave = cos(uTime * 1.45 + instRoot.z * 0.36 - instRoot.x * 0.18 + aTuftData.z);
-    float windAmp = mix(0.018, 0.028, uWetness * 0.5);
+    float windAmp = mix(0.017, 0.026, uWetness * 0.5);
 
     worldPosition.x += (gustWave * 0.68 + flutter * 0.32) * windAmp * hBend;
     worldPosition.z += crossWave * (windAmp * 0.65) * hBend;
 
     vec3 worldN = normalize(mat3(instanceMatrix) * normal);
     // Subtle directional mow lean matching pitch plane normal map
-    float mowDir = aTuftData.x > 0.5 ? 0.18 : -0.18;
-    worldN = normalize(worldN + vec3(mowDir * 0.45, 0.32, 0.0));
+    float mowDir = aTuftData.x > 0.5 ? 0.16 : -0.16;
+    worldN = normalize(worldN + vec3(mowDir * 0.42, 0.36, 0.0));
 
     vWorldPos = worldPosition.xyz;
     vWorldNormal = worldN;
@@ -902,6 +909,7 @@ const GRASS_TUFT_VERTEX_SHADER = /* glsl */ `
     vWear = aTuftData.y;
     vTint = aTuftTint;
     vBladeSeed = aBladeSeed;
+    vTuftPhase = aTuftData.z;
     vDistFade = distFade;
 
     gl_Position = projectionMatrix * viewMatrix * worldPosition;
@@ -922,6 +930,7 @@ const GRASS_TUFT_FRAGMENT_SHADER = /* glsl */ `
   varying float vWear;
   varying vec3 vTint;
   varying float vBladeSeed;
+  varying float vTuftPhase;
   varying float vDistFade;
 
   void main() {
@@ -931,48 +940,63 @@ const GRASS_TUFT_FRAGMENT_SHADER = /* glsl */ `
     vec3 N = normalize(vWorldNormal);
     if (!gl_FrontFacing) N = -N;
 
-    // Two-tone mowing stripe base matched closely to the 2048x1024 diffuse map
-    vec3 darkMowBase = vec3(0.022, 0.112, 0.032);
-    vec3 lightMowBase = vec3(0.042, 0.188, 0.052);
+    // Two-tone natural desaturated ryegrass olive base matched to 2048x1024 diffuse map (linear space)
+    vec3 darkMowBase = vec3(0.044, 0.098, 0.024);
+    vec3 lightMowBase = vec3(0.071, 0.146, 0.035);
     vec3 baseGrass = mix(darkMowBase, lightMowBase, vMowStripe);
 
-    // Subtle per-tuft & per-blade hue/value variation
-    baseGrass *= mix(0.86, 1.18, vBladeSeed) * vTint;
+    // Subtle per-tuft & per-blade hue/value variation with soft natural clumping
+    float clumpTone = 0.92 + 0.16 * sin(vWorldPos.x * 0.85 + vWorldPos.z * 0.72);
+    baseGrass *= mix(0.86, 1.14, vBladeSeed) * vTint * clumpTone;
 
-    // Slightly richer darker saturation when wet under rain/drizzle
-    baseGrass *= mix(1.0, 0.84, uWetness);
+    // ~8% golden-brown dry dead-blade variance per individual blade for biological realism
+    float deadRoll = fract(sin(dot(vec2(vTuftPhase * 13.7, vBladeSeed * 41.9), vec2(12.9898, 78.233))) * 43758.5453);
+    float deadBlend = smoothstep(0.915, 0.945, deadRoll);
+    vec3 deadBladeColor = vec3(0.205, 0.155, 0.056) * mix(0.85, 1.18, fract(deadRoll * 17.3));
+    baseGrass = mix(baseGrass, deadBladeColor, deadBlend * 0.88);
 
-    // Blend worn penalty-box / goalmouth tufts toward warm straw-olive
-    vec3 wornStraw = vec3(0.145, 0.125, 0.052);
-    baseGrass = mix(baseGrass, wornStraw, clamp(vWear * 0.82, 0.0, 0.78));
+    // Cooler, slightly darker damp turf response when wet under drizzle/mist
+    baseGrass = mix(baseGrass, baseGrass * vec3(0.80, 0.84, 0.88), uWetness);
 
-    // Tip brightening & base-to-tip ambient occlusion
-    vec3 tipTint = baseGrass * vec3(1.22, 1.38, 0.96);
-    vec3 albedo = mix(baseGrass, tipTint, smoothstep(0.18, 1.0, vBladeH));
-    float ao = mix(0.26, 1.0, pow(clamp(vBladeH, 0.0, 1.0), 0.72));
+    // Blend worn penalty-box / goalmouth / corner-flag tufts toward warm straw-olive
+    vec3 wornStraw = vec3(0.158, 0.128, 0.052);
+    baseGrass = mix(baseGrass, wornStraw, clamp(vWear * 0.84, 0.0, 0.80));
 
-    // Broadcast floodlight diffuse lighting
+    // Tip brightening + subtle warm-loam root occlusion & cool sky bounce at tips
+    vec3 rootShadow = mix(vec3(0.040, 0.032, 0.018), baseGrass, 0.62);
+    vec3 tipTint = baseGrass * vec3(1.18, 1.24, 0.92);
+    vec3 albedo = mix(rootShadow, baseGrass, smoothstep(0.0, 0.35, vBladeH));
+    albedo = mix(albedo, tipTint, smoothstep(0.28, 1.0, vBladeH));
+    float rootAo = mix(0.28, 1.0, pow(clamp(vBladeH, 0.0, 1.0), 0.78));
+    float clumpAo = mix(0.88, 1.06, clamp(clumpTone - 0.5, 0.0, 1.0));
+    float ao = rootAo * clumpAo;
+
+    // Broadcast floodlight diffuse lighting + cool sky / olive turf hemisphere ambient
     float ndlKey = max(dot(N, uKeyLightDir), 0.0);
     float ndlFill = max(dot(N, uFillLightDir), 0.0);
     float upFill = N.y * 0.5 + 0.5;
-    vec3 ambient = albedo * mix(vec3(0.22, 0.30, 0.36), vec3(0.38, 0.48, 0.46), upFill);
-    vec3 diffuse = albedo * (vec3(0.95, 0.98, 1.0) * ndlKey * 1.15 + vec3(0.76, 0.86, 1.0) * ndlFill * 0.52);
+    vec3 ambient = albedo * mix(vec3(0.24, 0.28, 0.22), vec3(0.42, 0.49, 0.52), upFill);
+    vec3 diffuse = albedo * (vec3(0.96, 0.98, 0.98) * ndlKey * 1.12 + vec3(0.76, 0.85, 0.98) * ndlFill * 0.48);
 
-    // Tip translucency / backlit subsurface sheen (classic night broadcast turf glow)
+    // Warm ryegrass-olive backlit subsurface sheen (not neon emerald)
     float backKey = pow(max(dot(-V, uKeyLightDir), 0.0), 3.0);
     float backFill = pow(max(dot(-V, uFillLightDir), 0.0), 3.0);
-    float translucencyMask = pow(clamp(vBladeH, 0.0, 1.0), 1.4) * (1.0 - vWear * 0.65);
-    vec3 sssColor = vec3(0.24, 0.62, 0.18) * (backKey * 0.68 + backFill * 0.32) * translucencyMask;
+    float translucencyMask = pow(clamp(vBladeH, 0.0, 1.0), 1.35) * (1.0 - vWear * 0.6) * (1.0 - deadBlend * 0.55);
+    vec3 sssColor = mix(vec3(0.28, 0.42, 0.14), vec3(0.32, 0.24, 0.08), deadBlend)
+      * (backKey * 0.65 + backFill * 0.30) * translucencyMask;
 
-    // Directional floodlight specular & rain wet-sheen along curved blade tips
+    // Directional floodlight specular & grazing-angle Fresnel micro-sheen on wet/night grass
     vec3 HKey = normalize(uKeyLightDir + V);
     vec3 HFill = normalize(uFillLightDir + V);
-    float specExp = mix(22.0, 56.0, uWetness);
-    float specStrength = mix(0.06, 0.34, uWetness) * smoothstep(0.25, 1.0, vBladeH);
-    float mowSpecBias = mix(0.78, 1.18, vMowStripe);
-    float spec = (pow(max(dot(N, HKey), 0.0), specExp) + pow(max(dot(N, HFill), 0.0), specExp) * 0.55)
+    float specExp = mix(24.0, 62.0, uWetness);
+    float specStrength = mix(0.055, 0.32, uWetness) * smoothstep(0.22, 1.0, vBladeH);
+    float mowSpecBias = mix(0.84, 1.14, vMowStripe);
+    float spec = (pow(max(dot(N, HKey), 0.0), specExp) + pow(max(dot(N, HFill), 0.0), specExp) * 0.52)
       * specStrength * mowSpecBias;
-    vec3 specular = vec3(0.84, 0.93, 1.0) * spec;
+
+    float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.2);
+    float grazeSheen = fresnel * smoothstep(0.32, 1.0, vBladeH) * mix(0.045, 0.18, uWetness) * mowSpecBias;
+    vec3 specular = vec3(0.84, 0.90, 0.96) * spec + vec3(0.76, 0.85, 0.94) * grazeSheen;
 
     vec3 color = (ambient + diffuse + sssColor) * ao + specular;
 
@@ -991,17 +1015,21 @@ function sampleGrassWearAt(x: number, z: number): number {
   const absX = Math.abs(x);
   const absZ = Math.abs(z);
   let wear = 0;
-  const goalMouthDist = Math.hypot((absX - 50.85) * 0.72, absZ * 0.44);
-  if (goalMouthDist < 3.5) {
-    wear = Math.max(wear, (1 - goalMouthDist / 3.5) * 0.85);
+  const goalMouthDist = Math.hypot((absX - 50.85) * 0.7, absZ * 0.42);
+  if (goalMouthDist < 3.9) {
+    wear = Math.max(wear, (1 - goalMouthDist / 3.9) * 0.86);
   }
   const penSpotDist = Math.hypot(absX - PITCH.RIGHT_PENALTY_SPOT_X, absZ);
-  if (penSpotDist < 1.4) {
-    wear = Math.max(wear, (1 - penSpotDist / 1.4) * 0.55);
+  if (penSpotDist < 1.72) {
+    wear = Math.max(wear, (1 - penSpotDist / 1.72) * 0.58);
   }
   const centerDist = Math.hypot(x, z);
-  if (centerDist < 1.55) {
-    wear = Math.max(wear, (1 - centerDist / 1.55) * 0.28);
+  if (centerDist < 1.95) {
+    wear = Math.max(wear, (1 - centerDist / 1.95) * 0.30);
+  }
+  const cornerDist = Math.hypot(absX - 51.85, absZ - 33.35);
+  if (cornerDist < 2.2) {
+    wear = Math.max(wear, (1 - cornerDist / 2.2) * 0.46);
   }
   return wear;
 }
@@ -1033,6 +1061,63 @@ function isNearPitchWhiteLine(x: number, z: number): boolean {
   // Worn goalmouth mud patch
   if (Math.hypot((absX - 51.3) * 0.8, absZ * 0.42) < 1.9) return true;
   return false;
+}
+
+/**
+ * Builds a segmented triangular cloth corner flag pinned along x = 0 (hoist)
+ * and tapering smoothly to a waving pennant tip at x = 0.44m.
+ */
+function createCornerFlagBuffer(): CornerFlagBufferData {
+  const segX = 10;
+  const segY = 4;
+  const length = 0.44;
+  const hoistHalfH = 0.145;
+
+  const vertCount = (segX + 1) * (segY + 1);
+  const positions = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const baseX = new Float32Array(vertCount);
+  const baseY = new Float32Array(vertCount);
+  const uFactor = new Float32Array(vertCount);
+  const indices: number[] = [];
+
+  let ptr = 0;
+  for (let iy = 0; iy <= segY; iy++) {
+    const v = iy / segY; // 0 bottom .. 1 top
+    for (let ix = 0; ix <= segX; ix++) {
+      const u = ix / segX; // 0 pole .. 1 tip
+      const halfH = hoistHalfH * (1 - u * 0.94); // keep tiny tip width to avoid degenerate normals
+      const x = u * length;
+      const y = (v - 0.5) * 2 * halfH;
+      positions[ptr * 3 + 0] = x;
+      positions[ptr * 3 + 1] = y;
+      positions[ptr * 3 + 2] = 0;
+      uvs[ptr * 2 + 0] = u;
+      uvs[ptr * 2 + 1] = v;
+      baseX[ptr] = x;
+      baseY[ptr] = y;
+      uFactor[ptr] = u;
+      ptr++;
+    }
+  }
+
+  const rowStride = segX + 1;
+  for (let iy = 0; iy < segY; iy++) {
+    for (let ix = 0; ix < segX; ix++) {
+      const a = iy * rowStride + ix;
+      const b = a + 1;
+      const c = a + rowStride;
+      const d = c + 1;
+      indices.push(a, b, d, a, d, c);
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return { geometry, baseX, baseY, uFactor };
 }
 
 // ============================================================================
@@ -1720,26 +1805,50 @@ const TeamDugoutAssembly: React.FC<{
   centerX: number;
   kit: KitStyle;
   label: string;
-}> = React.memo(({ centerX, kit, label }) => {
+  technicalApronTex: THREE.CanvasTexture;
+}> = React.memo(({ centerX, kit, label, technicalApronTex }) => {
   return (
     <group name={`dugout_${label}`} position={[centerX, 0, 0]}>
-      {/* Painted White Technical Area Ground Box (z = -35.6 .. -36.8) */}
-      <mesh position={[0, 0.002, -35.6]}>
-        <boxGeometry args={[8.6, 0.005, 0.06]} />
-        <meshBasicMaterial color="#f1f5f9" />
+      {/* Woven-Track Blue/Charcoal Synthetic Technical Area Apron (z = -35.42 .. -37.24) */}
+      <mesh position={[0, 0.001, -36.33]} rotation={[-Math.PI * 0.5, 0, 0]} receiveShadow>
+        <planeGeometry args={[9.4, 1.82]} />
+        <meshStandardMaterial
+          map={technicalApronTex}
+          roughness={0.82}
+          metalness={0.05}
+        />
       </mesh>
-      <mesh position={[0, 0.002, -36.85]}>
-        <boxGeometry args={[8.6, 0.005, 0.06]} />
-        <meshBasicMaterial color="#f1f5f9" />
+
+      {/* Subtle Anti-Slip Charcoal Transition Mat Linking Apron to Dugout Plinth */}
+      <mesh position={[0, 0.003, -37.18]} receiveShadow>
+        <boxGeometry args={[9.1, 0.008, 0.16]} />
+        <meshStandardMaterial color="#1e293b" roughness={0.88} metalness={0.1} />
       </mesh>
-      <mesh position={[-4.27, 0.002, -36.225]}>
-        <boxGeometry args={[0.06, 0.005, 1.3]} />
-        <meshBasicMaterial color="#f1f5f9" />
+
+      {/* Matte Off-White/Grey Technical Area Boundary Markings */}
+      <mesh position={[0, 0.004, -35.56]} receiveShadow>
+        <boxGeometry args={[8.6, 0.004, 0.06]} />
+        <meshStandardMaterial color="#cfd7df" roughness={0.92} metalness={0.0} />
       </mesh>
-      <mesh position={[4.27, 0.002, -36.225]}>
-        <boxGeometry args={[0.06, 0.005, 1.3]} />
-        <meshBasicMaterial color="#f1f5f9" />
+      <mesh position={[0, 0.004, -36.88]} receiveShadow>
+        <boxGeometry args={[8.6, 0.004, 0.06]} />
+        <meshStandardMaterial color="#cfd7df" roughness={0.92} metalness={0.0} />
       </mesh>
+      <mesh position={[-4.27, 0.004, -36.22]} receiveShadow>
+        <boxGeometry args={[0.06, 0.004, 1.34]} />
+        <meshStandardMaterial color="#cfd7df" roughness={0.92} metalness={0.0} />
+      </mesh>
+      <mesh position={[4.27, 0.004, -36.22]} receiveShadow>
+        <boxGeometry args={[0.06, 0.004, 1.34]} />
+        <meshStandardMaterial color="#cfd7df" roughness={0.92} metalness={0.0} />
+      </mesh>
+      {/* Subtle Grey Coaches' Outer Stand-Off Ticks */}
+      {([-2.8, 0, 2.8] as const).map((tx) => (
+        <mesh key={`tick_${tx}`} position={[tx, 0.004, -35.42]} receiveShadow>
+          <boxGeometry args={[0.05, 0.004, 0.18]} />
+          <meshStandardMaterial color="#94a3b8" roughness={0.9} />
+        </mesh>
+      ))}
 
       {/* Dugout Rubberized Deck Plinth (z = -37.2 .. -39.45) */}
       <mesh position={[0, 0.035, -38.35]} receiveShadow>
@@ -2805,6 +2914,240 @@ const PitchsidePersonnel: React.FC = React.memo(() => {
 });
 PitchsidePersonnel.displayName = 'PitchsidePersonnel';
 
+/**
+ * Low-profile broadcast pitchside micro-props carefully tucked outside every VAR camera sightline:
+ * - Coiled broadcast camera cables & low-profile corner cable ramps/junction boxes
+ * - Parabolic field microphones on compact tripods (clear of goal-line & touchline sightlines)
+ * - Behind-board cooling fan racks & low-profile TV LED/arc fill pods
+ */
+const PitchsideBroadcastProps: React.FC = React.memo(() => {
+  const parabolicDishGeo = useMemo(() => {
+    const pts: THREE.Vector2[] = [];
+    for (let i = 0; i <= 8; i++) {
+      const t = i / 8;
+      const r = t * 0.21;
+      const y = t * t * 0.085;
+      pts.push(new THREE.Vector2(r, y));
+    }
+    const geo = new THREE.LatheGeometry(pts, 16);
+    geo.rotateX(Math.PI * 0.5);
+    return geo;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      parabolicDishGeo.dispose();
+    };
+  }, [parabolicDishGeo]);
+
+  // Coiled broadcast camera cable locations (flat against runoff & behind boards)
+  const cableCoils = useMemo<Array<{ x: number; z: number; scale: number; rotY: number }>>(
+    () => [
+      { x: -55.4, z: -22.5, scale: 1.0, rotY: 0.4 },
+      { x: -55.4, z: 22.8, scale: 0.92, rotY: 1.2 },
+      { x: 55.4, z: -22.6, scale: 0.96, rotY: 2.1 },
+      { x: 55.4, z: 22.4, scale: 1.08, rotY: 0.8 },
+      { x: -58.6, z: -13.5, scale: 0.85, rotY: 0.2 },
+      { x: 58.6, z: 13.8, scale: 0.88, rotY: 1.9 },
+      { x: -29.0, z: 37.55, scale: 0.95, rotY: 0.5 },
+      { x: 29.5, z: 37.55, scale: 0.9, rotY: 1.4 },
+      { x: -26.5, z: -37.55, scale: 0.85, rotY: 2.6 },
+      { x: 26.8, z: -37.55, scale: 0.85, rotY: 0.3 },
+    ],
+    []
+  );
+
+  // Low-profile parabolic field microphones (height <= 0.58m, well clear of cam3/cam4/cam7)
+  const fieldMics = useMemo<Array<{ x: number; z: number; rotY: number }>>(() => {
+    const list: Array<{ x: number; z: number; rotY: number }> = [];
+    for (const side of [-1, 1] as const) {
+      for (const z of [-19.2, -11.4, -5.6, 5.6, 11.4, 19.2]) {
+        list.push({
+          x: side * 56.15,
+          z,
+          rotY: Math.atan2(-side * 12, -z * 0.25),
+        });
+      }
+    }
+    // Touchline mics tucked right in front of the perimeter boards (away from RRA/dugouts)
+    for (const x of [-32, -16, 16, 32]) {
+      list.push({ x, z: 35.85, rotY: Math.PI });
+    }
+    for (const x of [-34, -22, 22, 34]) {
+      list.push({ x, z: -35.85, rotY: 0 });
+    }
+    return list;
+  }, []);
+
+  // Low-profile TV LED/arc fill pods & cooling fan units tucked strictly behind perimeter LED boards
+  const behindBoardUnits = useMemo<
+    Array<{ x: number; z: number; rotY: number; isFan: boolean }>
+  >(() => {
+    const list: Array<{ x: number; z: number; rotY: number; isFan: boolean }> = [];
+    for (const x of [-42, -26, -10, 10, 26, 42]) {
+      list.push({ x, z: 37.68, rotY: 0, isFan: Math.abs(x) === 26 });
+    }
+    for (const x of [-44, -30, 30, 44]) {
+      list.push({ x, z: -37.68, rotY: Math.PI, isFan: Math.abs(x) === 30 });
+    }
+    for (const side of [-1, 1] as const) {
+      for (const z of [-22, -10, 10, 22]) {
+        list.push({
+          x: side * 58.65,
+          z,
+          rotY: side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5,
+          isFan: Math.abs(z) === 10,
+        });
+      }
+    }
+    return list;
+  }, []);
+
+  // Corner broadcast cable junction boxes & low-profile ramps
+  const cornerBoxes: Array<[number, number, number]> = [
+    [-56.2, -35.65, 0.35],
+    [56.2, -35.65, -0.35],
+    [56.2, 35.65, Math.PI + 0.35],
+    [-56.2, 35.65, Math.PI - 0.35],
+  ];
+
+  return (
+    <group name="pitchside_broadcast_props">
+      {/* Coiled Matte-Rubber Broadcast Camera Cables */}
+      {cableCoils.map((c, idx) => (
+        <group
+          key={`cable_coil_${idx}`}
+          position={[c.x, 0, c.z]}
+          rotation={[0, c.rotY, 0]}
+          scale={[c.scale, 1, c.scale]}
+        >
+          <mesh position={[0, 0.018, 0]} rotation={[Math.PI * 0.5, 0, 0]} receiveShadow>
+            <torusGeometry args={[0.28, 0.022, 6, 18]} />
+            <meshStandardMaterial color="#12161c" roughness={0.78} metalness={0.12} />
+          </mesh>
+          <mesh position={[0.02, 0.036, -0.01]} rotation={[Math.PI * 0.5, 0, 0]} receiveShadow>
+            <torusGeometry args={[0.23, 0.02, 6, 18]} />
+            <meshStandardMaterial color="#181d25" roughness={0.72} metalness={0.14} />
+          </mesh>
+          <mesh position={[-0.01, 0.052, 0.01]} rotation={[Math.PI * 0.5, 0, 0]}>
+            <torusGeometry args={[0.19, 0.017, 6, 16]} />
+            <meshStandardMaterial color="#11151b" roughness={0.8} metalness={0.1} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Low-Profile Parabolic Field Microphones on Compact Tripods */}
+      {fieldMics.map((m, idx) => (
+        <group key={`field_mic_${idx}`} position={[m.x, 0, m.z]} rotation={[0, m.rotY, 0]}>
+          {/* Low splayed tripod legs */}
+          {([0, 2.094, 4.189] as const).map((a, li) => (
+            <mesh
+              key={`leg_${li}`}
+              position={[Math.sin(a) * 0.11, 0.15, Math.cos(a) * 0.11]}
+              rotation={[Math.cos(a) * 0.48, 0, -Math.sin(a) * 0.48]}
+            >
+              <cylinderGeometry args={[0.008, 0.01, 0.34, 6]} />
+              <meshStandardMaterial color="#1e293b" metalness={0.72} roughness={0.38} />
+            </mesh>
+          ))}
+          {/* Short central vertical stem */}
+          <mesh position={[0, 0.28, 0]}>
+            <cylinderGeometry args={[0.012, 0.014, 0.24, 6]} />
+            <meshStandardMaterial color="#0f172a" metalness={0.68} roughness={0.4} />
+          </mesh>
+          {/* Clear polycarbonate parabolic reflector dish aimed slightly upward */}
+          <group position={[0, 0.42, 0]} rotation={[-0.14, 0, 0]}>
+            <mesh geometry={parabolicDishGeo}>
+              <meshStandardMaterial
+                color="#cbd5e1"
+                transparent
+                opacity={0.38}
+                roughness={0.16}
+                metalness={0.18}
+                side={THREE.DoubleSide}
+                depthWrite={false}
+              />
+            </mesh>
+            {/* Rim ring */}
+            <mesh position={[0, 0, 0.085]}>
+              <torusGeometry args={[0.21, 0.008, 6, 18]} />
+              <meshStandardMaterial color="#334155" metalness={0.6} roughness={0.4} />
+            </mesh>
+            {/* Central microphone capsule & foam windscreen */}
+            <mesh position={[0, 0, 0.105]} rotation={[Math.PI * 0.5, 0, 0]}>
+              <cylinderGeometry args={[0.022, 0.022, 0.09, 8]} />
+              <meshStandardMaterial color="#0b0f16" roughness={0.92} />
+            </mesh>
+          </group>
+        </group>
+      ))}
+
+      {/* Compact Cooling Fan Racks & Low-Profile TV Fill Pods Behind LED Ad Boards */}
+      {behindBoardUnits.map((u, idx) => (
+        <group key={`board_unit_${idx}`} position={[u.x, 0, u.z]} rotation={[0, u.rotY, 0]}>
+          {u.isFan ? (
+            <>
+              <mesh position={[0, 0.24, 0]} castShadow receiveShadow>
+                <boxGeometry args={[0.56, 0.48, 0.34]} />
+                <meshStandardMaterial color="#181f2a" roughness={0.62} metalness={0.48} />
+              </mesh>
+              <mesh position={[0, 0.26, 0.175]} rotation={[Math.PI * 0.5, 0, 0]}>
+                <cylinderGeometry args={[0.17, 0.17, 0.02, 12]} />
+                <meshStandardMaterial color="#090d14" roughness={0.5} metalness={0.65} />
+              </mesh>
+              <mesh position={[0.18, 0.4, 0.176]}>
+                <sphereGeometry args={[0.015, 6, 6]} />
+                <meshBasicMaterial color="#38bdf8" />
+              </mesh>
+            </>
+          ) : (
+            <>
+              <mesh position={[0, 0.18, 0]} castShadow receiveShadow>
+                <boxGeometry args={[0.64, 0.36, 0.28]} />
+                <meshStandardMaterial color="#141a24" roughness={0.55} metalness={0.58} />
+              </mesh>
+              <mesh position={[0, 0.21, 0.145]}>
+                <boxGeometry args={[0.52, 0.16, 0.02]} />
+                <meshStandardMaterial
+                  color="#94a3b8"
+                  emissive="#bae6fd"
+                  emissiveIntensity={0.25}
+                  roughness={0.3}
+                />
+              </mesh>
+            </>
+          )}
+        </group>
+      ))}
+
+      {/* Corner Broadcast Cable Junction Boxes & Low Anti-Trip Ramps */}
+      {cornerBoxes.map(([cx, cz, ry], idx) => (
+        <group key={`corner_box_${idx}`} position={[cx, 0, cz]} rotation={[0, ry, 0]}>
+          <mesh position={[0, 0.16, 0]} castShadow receiveShadow>
+            <boxGeometry args={[0.58, 0.32, 0.36]} />
+            <meshStandardMaterial color="#1c2430" roughness={0.68} metalness={0.42} />
+          </mesh>
+          {/* Status indicator strip */}
+          <mesh position={[0.2, 0.26, 0.182]}>
+            <boxGeometry args={[0.06, 0.025, 0.01]} />
+            <meshBasicMaterial color="#22c55e" />
+          </mesh>
+          {/* Low rubber yellow-black cable protector ramp */}
+          <mesh position={[0.72, 0.022, 0]} receiveShadow>
+            <boxGeometry args={[0.92, 0.044, 0.26]} />
+            <meshStandardMaterial color="#11161d" roughness={0.84} />
+          </mesh>
+          <mesh position={[0.72, 0.046, 0]}>
+            <boxGeometry args={[0.84, 0.008, 0.11]} />
+            <meshStandardMaterial color="#ca8a04" roughness={0.68} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+});
+PitchsideBroadcastProps.displayName = 'PitchsideBroadcastProps';
+
 const ScrollingLedBoard: React.FC<{
   position: [number, number, number];
   rotationY?: number;
@@ -2893,11 +3236,18 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
   const pitchNormalScale = useMemo(
     () =>
       new THREE.Vector2(
-        isDrizzle ? 0.72 : isMist ? 0.62 : 0.56,
-        isDrizzle ? 0.72 : isMist ? 0.62 : 0.56
+        isDrizzle ? 0.98 : isMist ? 0.86 : 0.78,
+        isDrizzle ? 0.98 : isMist ? 0.86 : 0.78
       ),
     [isDrizzle, isMist]
   );
+
+  const runoffTurfTex = useMemo(() => createRunoffTurfTexture(), []);
+  const runoffRoughTex = useMemo(() => createRunoffTurfRoughnessTexture(), []);
+  const concreteApronTex = useMemo(() => createConcreteApronTexture(), []);
+  const drainageGrateXTex = useMemo(() => createDrainageGrateTexture(42), []);
+  const drainageGrateZTex = useMemo(() => createDrainageGrateTexture(28), []);
+  const technicalApronTex = useMemo(() => createTechnicalApronTexture(), []);
 
   const netTexture = useMemo(() => createGoalNetTexture(), []);
   const flareTexture = useMemo(() => createAnamorphicFlareTexture(), []);
@@ -2997,20 +3347,11 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     grassUniforms.uFogDensity.value = isMist ? 0.0062 : isDrizzle ? 0.0046 : 0.0036;
   }, [grassUniforms, isDrizzle, isMist]);
 
-  // Segmented cloth corner flag geometries (4 independent buffers)
-  const cornerFlagBuffers = useMemo<CornerFlagBufferData[]>(() => {
-    return [0, 1, 2, 3].map(() => {
-      const geometry = new THREE.PlaneGeometry(0.36, 0.24, 8, 4);
-      const posAttr = geometry.attributes.position as THREE.BufferAttribute;
-      const baseX = new Float32Array(posAttr.count);
-      const baseY = new Float32Array(posAttr.count);
-      for (let i = 0; i < posAttr.count; i++) {
-        baseX[i] = posAttr.getX(i);
-        baseY[i] = posAttr.getY(i);
-      }
-      return { geometry, baseX, baseY };
-    });
-  }, []);
+  // Segmented triangular cloth corner flag geometries (4 independent buffers)
+  const cornerFlagBuffers = useMemo<CornerFlagBufferData[]>(
+    () => [0, 1, 2, 3].map(() => createCornerFlagBuffer()),
+    []
+  );
 
   const jumbotronStatus: JumbotronStatus = stadiumVerdict
     ? stadiumVerdict.status
@@ -3063,7 +3404,8 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
   const crowdArmsRef = useRef<THREE.InstancedMesh>(null);
   const emptySeatsRef = useRef<THREE.InstancedMesh>(null);
   const grassRef = useRef<THREE.InstancedMesh>(null);
-  const flagRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const flagRefs = useRef<Array<THREE.Group | null>>([]);
+  const flagPoleRefs = useRef<Array<THREE.Group | null>>([]);
   const keyLightRef = useRef<THREE.DirectionalLight>(null);
 
   // Smooth crowd excitement envelope state (zero allocations in useFrame)
@@ -3168,54 +3510,77 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     let attempts = 0;
     const maxAttempts = GRASS_TUFT_COUNT * 4;
 
+    let lastGx = fx;
+    let lastGz = fz;
+    let hasAnchor = false;
+
     while (placed < GRASS_TUFT_COUNT && attempts < maxAttempts) {
       attempts++;
       const zonePick = rng();
       let gx = 0;
       let gz = 0;
 
-      if (zonePick < 0.34) {
+      if (hasAnchor && rng() < 0.32) {
+        // Organic micro-clumping: cluster companion tufts tightly around neighbors
+        const cr = 0.04 + rng() * 0.28;
+        const ca = rng() * Math.PI * 2;
+        gx = lastGx + Math.cos(ca) * cr;
+        gz = lastGz + Math.sin(ca) * cr;
+        hasAnchor = false;
+      } else if (zonePick < 0.34) {
         // Ultra-dense inner action carpet for close-up offside & tackle replays
         const r = Math.pow(rng(), 0.72) * 8.5;
         const a = rng() * Math.PI * 2;
         gx = fx + Math.cos(a) * r;
         gz = fz + Math.sin(a) * r;
+        hasAnchor = true;
       } else if (zonePick < 0.62) {
         // Wide focusCenter ring
         const r = 4.0 + Math.pow(rng(), 0.85) * 14.5;
         const a = rng() * Math.PI * 2;
         gx = fx + Math.cos(a) * r;
         gz = fz + Math.sin(a) * r;
+        hasAnchor = true;
       } else if (zonePick < 0.84) {
         // Active penalty box & 6-yard box concentration
         gx = activeBoxSide * (35.4 + rng() * 17.0);
         gz = (rng() - 0.5) * 40.4;
+        hasAnchor = true;
       } else if (zonePick < 0.92) {
         // Opposite penalty box accent
         gx = -activeBoxSide * (35.8 + rng() * 16.5);
         gz = (rng() - 0.5) * 39.0;
+        hasAnchor = false;
       } else {
         // Wider pitch scatter fading smoothly into PBR mowing plane
         gx = (rng() - 0.5) * 102;
         gz = (rng() - 0.5) * 65;
+        hasAnchor = false;
       }
 
       if (Math.abs(gx) > PITCH.HALF_LENGTH - 0.25 || Math.abs(gz) > PITCH.HALF_WIDTH - 0.25) {
+        hasAnchor = false;
         continue;
       }
-      if (isNearPitchWhiteLine(gx, gz)) continue;
+      if (isNearPitchWhiteLine(gx, gz)) {
+        hasAnchor = false;
+        continue;
+      }
 
       const wear = sampleGrassWearAt(gx, gz);
       // Thin out lush blades inside heavily muddied goalmouth spots
       if (wear > 0.68 && rng() < (wear - 0.4) * 0.85) continue;
 
+      lastGx = gx;
+      lastGz = gz;
+
       const xNorm = (gx + PITCH.HALF_LENGTH) / PITCH.LENGTH;
       const xBand = Math.floor(xNorm * 20) % 2;
 
-      const hScale = (0.76 + rng() * 0.54) * (1 - wear * 0.45);
-      const wScale = 0.88 + rng() * 0.46;
+      const hScale = (0.74 + rng() * 0.56) * (1 - wear * 0.45);
+      const wScale = 0.86 + rng() * 0.48;
       const yaw = rng() * Math.PI * 2;
-      const lean = (rng() - 0.5) * 0.22;
+      const lean = (rng() - 0.5) * 0.24;
 
       dummy.position.set(gx, 0.0, gz);
       dummy.rotation.set(lean, yaw, lean * 0.5);
@@ -3230,11 +3595,11 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       tuftDataArray[dIdx + 3] = hScale;
 
       const tIdx = placed * 3;
-      const brightness = 0.86 + rng() * 0.28;
-      const warmShift = (rng() - 0.5) * 0.14;
-      tuftTintArray[tIdx + 0] = brightness * (1 + warmShift * 0.7);
-      tuftTintArray[tIdx + 1] = brightness * (1 + warmShift * 0.25);
-      tuftTintArray[tIdx + 2] = brightness * (1 - warmShift * 0.5);
+      const brightness = 0.88 + rng() * 0.24;
+      const warmShift = (rng() - 0.46) * 0.16;
+      tuftTintArray[tIdx + 0] = brightness * (1 + warmShift * 0.85);
+      tuftTintArray[tIdx + 1] = brightness * (1 + warmShift * 0.22);
+      tuftTintArray[tIdx + 2] = brightness * (1 - warmShift * 0.52);
 
       placed++;
     }
@@ -3741,30 +4106,36 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       envAnimAccumRef.current = 0;
     }
 
-    // Segmented Cloth Corner Flags Waving Smoothly
+    // Segmented Triangular Cloth Corner Flags & Gently Flexing Fiberglass Poles
     if (shouldUploadEnvAnim) {
       for (let i = 0; i < cornerFlagBuffers.length; i++) {
+        const poleGroup = flagPoleRefs.current[i];
+        if (poleGroup) {
+          poleGroup.rotation.z = Math.sin(t * 2.4 + i * 1.3) * 0.022 + 0.018;
+          poleGroup.rotation.x = Math.cos(t * 1.9 + i * 0.8) * 0.014;
+        }
         const flagMesh = flagRefs.current[i];
         if (flagMesh) {
-          flagMesh.rotation.y = Math.sin(t * 2.1 + i * 1.4) * 0.22 + 0.35;
+          flagMesh.rotation.y = Math.sin(t * 2.0 + i * 1.4) * 0.24 + 0.36;
         }
         const buf = cornerFlagBuffers[i];
         const posAttr = buf.geometry.attributes.position as THREE.BufferAttribute;
         const arr = posAttr.array as Float32Array;
         const bX = buf.baseX;
         const bY = buf.baseY;
+        const uArr = buf.uFactor;
         const count = posAttr.count;
 
         for (let v = 0; v < count; v++) {
           const vx = bX[v];
           const vy = bY[v];
-          const u = Math.max(0, (vx + 0.18) / 0.36);
-          const env = u * u * 0.068 + u * 0.022;
-          const w1 = Math.sin(t * 7.2 - u * 5.2 + vy * 3.5 + i * 1.7);
-          const w2 = Math.sin(t * 11.4 - u * 8.6 - vy * 2.2 + i * 0.9) * 0.32;
+          const u = uArr[v];
+          const env = u * u * 0.072 + u * 0.018;
+          const w1 = Math.sin(t * 7.4 - u * 5.6 + vy * 3.8 + i * 1.7);
+          const w2 = Math.sin(t * 12.1 - u * 9.0 - vy * 2.4 + i * 0.9) * 0.34;
           const zDisp = (w1 + w2) * env;
-          const xPull = -u * u * 0.018 * (0.5 + 0.5 * Math.cos(t * 6.5 + i));
-          const yDrop = -u * 0.014 + Math.sin(t * 5.0 - u * 4.0 + i) * u * 0.01;
+          const xPull = -u * u * 0.022 * (0.5 + 0.5 * Math.cos(t * 6.8 + i));
+          const yDrop = -u * 0.018 + Math.sin(t * 5.2 - u * 4.4 + i) * u * 0.012;
           arr[v * 3] = vx + xPull;
           arr[v * 3 + 1] = vy + yDrop;
           arr[v * 3 + 2] = zDisp;
@@ -3824,7 +4195,7 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
 
       {/* Stadium Broadcast Lighting (Calibrated Key / Fill / Rim Contrast) */}
       <ambientLight intensity={isMist ? 0.30 : isDrizzle ? 0.28 : 0.26} color="#9ab6e0" />
-      <hemisphereLight args={['#b8d4ff', '#174023', isMist ? 0.56 : 0.50]} />
+      <hemisphereLight args={['#b8d4ff', '#24331d', isMist ? 0.56 : 0.50]} />
 
       {/* Primary Shadow-Casting Key Floodlight Tightly Focused on Incident Zone */}
       <primitive object={keyLightTarget} />
@@ -3859,37 +4230,86 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
         color="#bae6fd"
       />
 
-      {/* Outer Stadium Track & Turf Runoff Apron */}
+      {/* Outer Weathered Concrete Stadium Track & Textured Artificial Runoff Turf */}
       <mesh position={[0, -0.014, 0]} rotation={[-Math.PI * 0.5, 0, 0]} receiveShadow>
         <planeGeometry args={[174, 134]} />
         <meshStandardMaterial
-          color="#131b26"
-          roughness={isDrizzle ? 0.58 : isMist ? 0.78 : 0.92}
-          metalness={isDrizzle ? 0.1 : 0.05}
+          map={concreteApronTex}
+          color={isDrizzle ? '#c8d2dc' : '#dce2e8'}
+          roughness={isDrizzle ? 0.56 : isMist ? 0.76 : 0.90}
+          metalness={isDrizzle ? 0.12 : 0.05}
         />
       </mesh>
       <mesh position={[0, -0.006, 0]} rotation={[-Math.PI * 0.5, 0, 0]} receiveShadow>
         <planeGeometry args={[124, 84]} />
         <meshStandardMaterial
-          color={isDrizzle ? '#164623' : '#1b542a'}
-          roughness={isDrizzle ? 0.48 : isMist ? 0.72 : 0.86}
-          metalness={isDrizzle ? 0.09 : 0.02}
+          map={runoffTurfTex}
+          roughnessMap={runoffRoughTex}
+          color={isDrizzle ? '#ced8d0' : '#eef2ec'}
+          roughness={isDrizzle ? 0.56 : isMist ? 0.76 : 0.92}
+          metalness={isDrizzle ? 0.08 : 0.02}
         />
       </mesh>
+
+      {/* Subtle Concrete Perimeter Edging Curb Framing Artificial Runoff Against Outer Track */}
+      {([-42.08, 42.08] as const).map((cz) => (
+        <mesh key={`curb_z_${cz}`} position={[0, 0.004, cz]} receiveShadow>
+          <boxGeometry args={[124.4, 0.022, 0.18]} />
+          <meshStandardMaterial color="#3c444c" roughness={0.86} metalness={0.08} />
+        </mesh>
+      ))}
+      {([-62.08, 62.08] as const).map((cx) => (
+        <mesh key={`curb_x_${cx}`} position={[cx, 0.004, 0]} receiveShadow>
+          <boxGeometry args={[0.18, 0.022, 84.4]} />
+          <meshStandardMaterial color="#3c444c" roughness={0.86} metalness={0.08} />
+        </mesh>
+      ))}
+
+      {/* Recessed Concrete Drainage Channels & Slotted Cast-Iron Gutter Grates (All 4 Sides) */}
+      {([-34.92, 34.92] as const).map((gz) => (
+        <mesh
+          key={`drain_z_${gz}`}
+          position={[0, -0.002, gz]}
+          rotation={[-Math.PI * 0.5, 0, 0]}
+          receiveShadow
+        >
+          <planeGeometry args={[107.2, 0.36]} />
+          <meshStandardMaterial
+            map={drainageGrateXTex}
+            roughness={isDrizzle ? 0.36 : 0.62}
+            metalness={0.42}
+          />
+        </mesh>
+      ))}
+      {([-53.42, 53.42] as const).map((gx) => (
+        <mesh
+          key={`drain_x_${gx}`}
+          position={[gx, -0.002, 0]}
+          rotation={[-Math.PI * 0.5, 0, Math.PI * 0.5]}
+          receiveShadow
+        >
+          <planeGeometry args={[70.2, 0.36]} />
+          <meshStandardMaterial
+            map={drainageGrateZTex}
+            roughness={isDrizzle ? 0.36 : 0.62}
+            metalness={0.42}
+          />
+        </mesh>
+      ))}
 
       {/* Regulation 105m x 68m FIFA Pitch Plane at y = 0 with Dynamic Dew/Rain Wet Sheen */}
       <mesh position={[0, 0, 0]} rotation={[-Math.PI * 0.5, 0, 0]} receiveShadow>
         <planeGeometry args={[PITCH.LENGTH, PITCH.WIDTH]} />
         <meshPhysicalMaterial
-          color={isDrizzle ? '#d8e6dc' : isMist ? '#e8f0ea' : '#ffffff'}
+          color={isDrizzle ? '#d5dfd8' : isMist ? '#e8ede9' : '#ffffff'}
           map={pitchDiffuse}
           normalMap={pitchNormal}
           normalScale={pitchNormalScale}
           roughnessMap={pitchRoughness}
-          roughness={isDrizzle ? 0.5 : isMist ? 0.72 : 0.84}
+          roughness={isDrizzle ? 0.54 : isMist ? 0.74 : 0.86}
           metalness={isDrizzle ? 0.08 : isMist ? 0.04 : 0.02}
-          clearcoat={isDrizzle ? 0.42 : isMist ? 0.18 : 0.09}
-          clearcoatRoughness={isDrizzle ? 0.22 : isMist ? 0.34 : 0.42}
+          clearcoat={isDrizzle ? 0.4 : isMist ? 0.16 : 0.08}
+          clearcoatRoughness={isDrizzle ? 0.24 : isMist ? 0.36 : 0.44}
         />
       </mesh>
 
@@ -3916,29 +4336,67 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
         weather={weather}
       />
 
-      {/* Segmented Cloth Corner Flags Waving Smoothly at All 4 Corners */}
-      {corners.map(([cx, cz], idx) => (
-        <group key={`corner_${idx}`} position={[cx, 0, cz]}>
-          <mesh position={[0, 0.78, 0]} castShadow>
-            <cylinderGeometry args={[0.02, 0.022, 1.56, 8]} />
-            <meshStandardMaterial color="#facc15" roughness={0.35} />
-          </mesh>
-          <mesh
-            ref={(el) => {
-              flagRefs.current[idx] = el;
-            }}
-            geometry={cornerFlagBuffers[idx].geometry}
-            position={[0.18, 1.4, 0]}
-            castShadow
-          >
-            <meshStandardMaterial
-              color={idx % 2 === 0 ? incident.homeTeam.kit.primary : '#f97316'}
-              roughness={0.62}
-              side={THREE.DoubleSide}
-            />
-          </mesh>
-        </group>
-      ))}
+      {/* Detailed Corner Flags: Weighted Base Sleeve, Flexing Fiberglass Pole & Triangular Waving Cloth */}
+      {corners.map(([cx, cz], idx) => {
+        const flagColor = idx % 2 === 0 ? incident.homeTeam.kit.primary : '#ea580c';
+        return (
+          <group key={`corner_${idx}`} position={[cx, 0, cz]}>
+            {/* Weighted Rubber Turf Ground Sleeve & Spring Cup Collar */}
+            <mesh position={[0, 0.018, 0]} receiveShadow>
+              <cylinderGeometry args={[0.068, 0.078, 0.036, 12]} />
+              <meshStandardMaterial color="#181f27" roughness={0.86} metalness={0.08} />
+            </mesh>
+            <mesh position={[0, 0.056, 0]} castShadow>
+              <cylinderGeometry args={[0.028, 0.038, 0.075, 10]} />
+              <meshStandardMaterial color="#27313d" roughness={0.62} metalness={0.35} />
+            </mesh>
+
+            {/* Flexing Fiberglass Pole & Animated Triangular Cloth Pennant */}
+            <group
+              ref={(el) => {
+                flagPoleRefs.current[idx] = el;
+              }}
+              position={[0, 0.05, 0]}
+            >
+              <mesh position={[0, 0.76, 0]} castShadow>
+                <cylinderGeometry args={[0.016, 0.021, 1.52, 10]} />
+                <meshStandardMaterial color="#ecc93a" roughness={0.36} metalness={0.08} />
+              </mesh>
+              {/* Pole top safety cap */}
+              <mesh position={[0, 1.525, 0]}>
+                <sphereGeometry args={[0.022, 8, 6]} />
+                <meshStandardMaterial color="#1e293b" roughness={0.5} metalness={0.25} />
+              </mesh>
+              {/* Flag group rotating gently around pole axis */}
+              <group
+                ref={(el) => {
+                  flagRefs.current[idx] = el;
+                }}
+                position={[0, 1.36, 0]}
+              >
+                {/* Sewn hoist fabric sleeve gripping the pole */}
+                <mesh>
+                  <cylinderGeometry args={[0.023, 0.023, 0.3, 8]} />
+                  <meshStandardMaterial color={flagColor} roughness={0.8} />
+                </mesh>
+                {/* Animated triangular waving cloth pennant pinned at x = 0 */}
+                <mesh
+                  geometry={cornerFlagBuffers[idx].geometry}
+                  position={[0.014, 0, 0]}
+                  castShadow
+                >
+                  <meshStandardMaterial
+                    color={flagColor}
+                    roughness={0.78}
+                    metalness={0.02}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+              </group>
+            </group>
+          </group>
+        );
+      })}
 
       {/* Pitchside Referee Review Area (RRA) Monitor & Stand at z = +35.3 */}
       <PitchsideRraMonitor
@@ -3949,8 +4407,18 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       />
 
       {/* Far-Touchline Technical Areas, Team Dugouts & Central Players' Tunnel (z = -35.8..-39.5) */}
-      <TeamDugoutAssembly centerX={-11.5} kit={incident.homeTeam.kit} label="home" />
-      <TeamDugoutAssembly centerX={11.5} kit={incident.awayTeam.kit} label="away" />
+      <TeamDugoutAssembly
+        centerX={-11.5}
+        kit={incident.homeTeam.kit}
+        label="home"
+        technicalApronTex={technicalApronTex}
+      />
+      <TeamDugoutAssembly
+        centerX={11.5}
+        kit={incident.awayTeam.kit}
+        label="away"
+        technicalApronTex={technicalApronTex}
+      />
       <PlayersTunnelPortal
         homeAccent={incident.homeTeam.kit.primary}
         statusAccent={statusAccentHex}
@@ -3995,6 +4463,9 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
 
       {/* Matchday Stewards (Facing Crowd) & Goal-Line Photographers with Telephoto Lenses */}
       <PitchsidePersonnel />
+
+      {/* Broadcast Pitchside Micro-Props (Coiled Cables, Field Mics, Corner Boxes & Behind-Board Gear) */}
+      <PitchsideBroadcastProps />
 
       {/* Seamless 360-Degree Multi-Tiered Bowl Geometry (4 Straight Stands + 4 Corner Quadrants) */}
       <mesh geometry={bowlConcreteGeo} receiveShadow>
