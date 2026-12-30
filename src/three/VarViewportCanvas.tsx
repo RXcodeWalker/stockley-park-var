@@ -8,6 +8,8 @@ import React, {
 } from 'react';
 import { OrbitControls } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { Bloom, EffectComposer, ToneMapping, Vignette } from '@react-three/postprocessing';
+import { ToneMappingMode } from 'postprocessing';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { evaluateBallState } from '../engine/poseInterpolator';
@@ -32,7 +34,7 @@ const CANVAS_GL_OPTS = {
   antialias: true,
   preserveDrawingBuffer: true,
   toneMapping: THREE.ACESFilmicToneMapping,
-  toneMappingExposure: 1.15,
+  toneMappingExposure: 1.08,
 };
 
 function findCameraPreset(incident: VarIncident, camId: CameraId): CameraPreset {
@@ -104,6 +106,7 @@ interface BroadcastCameraAndRendererProps {
   zoomState: ViewportZoomState;
   freeOrbit: boolean;
   smoothCameraCut: boolean;
+  postProcessingActive: boolean;
   orbitControlsRef: React.RefObject<OrbitControlsImpl>;
 }
 
@@ -117,6 +120,7 @@ const BroadcastCameraAndRenderer: React.FC<BroadcastCameraAndRendererProps> = ({
   zoomState,
   freeOrbit,
   smoothCameraCut,
+  postProcessingActive,
   orbitControlsRef,
 }) => {
   const { gl, scene, camera, size } = useThree();
@@ -310,7 +314,6 @@ const BroadcastCameraAndRenderer: React.FC<BroadcastCameraAndRendererProps> = ({
       }
 
       // Explicitly enforce full-viewport GL state on every Single frame
-      gl.setRenderTarget(null);
       gl.setScissorTest(false);
       gl.setViewport(0, 0, w, h);
       gl.setScissor(0, 0, w, h);
@@ -318,7 +321,10 @@ const BroadcastCameraAndRenderer: React.FC<BroadcastCameraAndRendererProps> = ({
       gl.shadowMap.autoUpdate = true;
       gl.toneMapping = THREE.ACESFilmicToneMapping;
       gl.autoClear = true;
-      gl.render(scene, persp);
+      if (!postProcessingActive) {
+        gl.setRenderTarget(null);
+        gl.render(scene, persp);
+      }
       return;
     }
 
@@ -438,6 +444,39 @@ const BroadcastCameraAndRenderer: React.FC<BroadcastCameraAndRendererProps> = ({
 
   return null;
 };
+
+const BroadcastPostProcessing: React.FC = React.memo(() => {
+  const { gl } = useThree();
+
+  useEffect(() => {
+    return () => {
+      // Cleanly restore default framebuffer state when switching to Dual/Quad multi-view
+      gl.setRenderTarget(null);
+      gl.setScissorTest(false);
+      gl.toneMapping = THREE.ACESFilmicToneMapping;
+      gl.toneMappingExposure = 1.08;
+    };
+  }, [gl]);
+
+  return (
+    <EffectComposer
+      renderPriority={2}
+      multisampling={2}
+      frameBufferType={THREE.HalfFloatType}
+    >
+      <Bloom
+        mipmapBlur
+        luminanceThreshold={1.18}
+        luminanceSmoothing={0.22}
+        intensity={0.36}
+        radius={0.62}
+      />
+      <Vignette eskil={false} offset={0.24} darkness={0.36} />
+      <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
+    </EffectComposer>
+  );
+});
+BroadcastPostProcessing.displayName = 'BroadcastPostProcessing';
 
 type RaycastResult = {
   worldPos: [number, number, number];
@@ -803,7 +842,7 @@ const VarViewportCanvasComponent: React.FC<VarViewportCanvasProps> = ({
     >
       <Canvas
         key={canvasResetKey}
-        shadows
+        shadows="soft"
         dpr={CANVAS_DPR}
         camera={CANVAS_CAMERA_OPTS}
         gl={CANVAS_GL_OPTS}
@@ -892,8 +931,11 @@ const VarViewportCanvasComponent: React.FC<VarViewportCanvasProps> = ({
           zoomState={zoomState}
           freeOrbit={Boolean(freeOrbit)}
           smoothCameraCut={smoothCameraCut}
+          postProcessingActive={viewMode === 'single'}
           orbitControlsRef={orbitControlsRef}
         />
+
+        {viewMode === 'single' && <BroadcastPostProcessing />}
 
         {isFreeOrbitActive && (
           <OrbitControls

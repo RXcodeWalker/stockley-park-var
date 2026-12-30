@@ -114,30 +114,160 @@ function seededRandom(seed: number): () => number {
 }
 
 function createSkyDomeGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(280, 32, 20);
-  const pos = geo.attributes.position;
-  const colors = new Float32Array(pos.count * 3);
-  const zenith = new THREE.Color('#03060d');
-  const midSky = new THREE.Color('#091326');
-  const horizon = new THREE.Color('#13243f');
-  const tmp = new THREE.Color();
+  return new THREE.SphereGeometry(280, 36, 24);
+}
 
-  for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i);
-    const h = Math.max(0, Math.min(1, y / 220));
-    if (h < 0.25) {
-      tmp.lerpColors(horizon, midSky, h / 0.25);
-    } else {
-      tmp.lerpColors(midSky, zenith, (h - 0.25) / 0.75);
-    }
-    colors[i * 3] = tmp.r;
-    colors[i * 3 + 1] = tmp.g;
-    colors[i * 3 + 2] = tmp.b;
+const SKY_DOME_VERTEX_SHADER = /* glsl */ `
+  varying vec3 vWorldDir;
+  void main() {
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldDir = normalize(position);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const SKY_DOME_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uTime;
+  uniform vec3 uZenithColor;
+  uniform vec3 uMidColor;
+  uniform vec3 uHorizonColor;
+  uniform vec3 uCityGlowColor;
+  uniform float uCloudDensity;
+  uniform float uStarVisibility;
+
+  varying vec3 vWorldDir;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
   }
 
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  return geo;
-}
+  float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  }
+
+  float fbm3(vec2 p) {
+    float v = 0.0;
+    float amp = 0.5;
+    mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+    for (int i = 0; i < 3; i++) {
+      v += amp * valueNoise(p);
+      p = rot * p * 2.05 + vec2(17.1, 31.7);
+      amp *= 0.5;
+    }
+    return v;
+  }
+
+  void main() {
+    vec3 dir = normalize(vWorldDir);
+    float elev = clamp(dir.y, 0.0, 1.0);
+
+    // Base night/dusk vertical gradient
+    vec3 col;
+    if (elev < 0.24) {
+      col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.24, elev));
+    } else {
+      col = mix(uMidColor, uZenithColor, smoothstep(0.24, 0.88, elev));
+    }
+
+    // Subtle distant urban city glow / light pollution hugging the horizon outside the bowl
+    float az = atan(dir.z, dir.x);
+    float cityWave = 0.62 + 0.22 * sin(az * 3.0 + 0.9) + 0.16 * sin(az * 7.0 - 1.4);
+    float cityBand = exp(-elev * 9.5) * cityWave;
+    col += uCityGlowColor * cityBand * 0.42;
+
+    // Stadium floodlight sky-bounce bloom hovering gently over the bowl center
+    float bowlGlow = smoothstep(0.04, 0.45, elev) * exp(-max(0.0, elev - 0.18) * 3.8);
+    col += vec3(0.035, 0.068, 0.115) * bowlGlow * (0.6 + uCloudDensity * 0.9);
+
+    // High-altitude drifting clouds projected onto a curved sky plane
+    if (dir.y > 0.02) {
+      vec2 skyUv = dir.xz / (dir.y + 0.22);
+      vec2 drift = vec2(uTime * 0.0085, uTime * 0.0032);
+      float c1 = fbm3(skyUv * 0.85 + drift);
+      float c2 = fbm3(skyUv * 1.9 - drift * 0.6 + vec2(4.2, -1.7));
+      float cloud = smoothstep(0.38, 0.82, c1 * 0.72 + c2 * 0.28);
+      float horizonFade = smoothstep(0.02, 0.20, dir.y);
+      vec3 cloudLit = mix(uHorizonColor * 1.35, vec3(0.11, 0.17, 0.28), 0.55);
+      cloudLit += uCityGlowColor * exp(-elev * 6.0) * 0.35;
+      col = mix(col, cloudLit, cloud * horizonFade * uCloudDensity);
+    }
+
+    // Subtle crisp stars at higher elevation on clear nights
+    if (uStarVisibility > 0.01 && dir.y > 0.18) {
+      vec2 starGrid = floor((dir.xz / (dir.y + 0.35)) * 180.0);
+      float sHash = hash21(starGrid);
+      if (sHash > 0.9965) {
+        float twinkle = 0.7 + 0.3 * sin(uTime * 1.8 + sHash * 240.0);
+        float starMask = smoothstep(0.18, 0.55, dir.y) * uStarVisibility;
+        col += vec3(0.75, 0.86, 1.0) * twinkle * starMask * 0.55;
+      }
+    }
+
+    // Darken below horizon
+    float belowMask = smoothstep(-0.08, 0.02, dir.y);
+    col *= mix(0.28, 1.0, belowMask);
+
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
+const VOLUMETRIC_CONE_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vViewNormal;
+  varying vec3 vViewDir;
+  varying vec3 vWorldPos;
+
+  void main() {
+    vUv = uv;
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    vec4 mvPos = viewMatrix * wp;
+    vViewNormal = normalize(normalMatrix * normal);
+    vViewDir = normalize(-mvPos.xyz);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const VOLUMETRIC_CONE_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uTime;
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  uniform float uPower;
+  uniform float uDustStrength;
+
+  varying vec2 vUv;
+  varying vec3 vViewNormal;
+  varying vec3 vViewDir;
+  varying vec3 vWorldPos;
+
+  void main() {
+    // Soft Fresnel edge falloff melts cone sides cleanly into night air
+    float ndotv = abs(dot(normalize(vViewNormal), normalize(vViewDir)));
+    float edgeSoft = pow(clamp(ndotv, 0.0, 1.0), uPower);
+
+    // Axial fade: strongest near the lamp rack (vUv.y == 1.0), softly dissolving toward pitch
+    float topFade = 1.0 - smoothstep(0.92, 1.0, vUv.y);
+    float bottomFade = smoothstep(0.0, 0.34, vUv.y);
+    float axialDecay = mix(0.18, 1.0, pow(clamp(vUv.y, 0.0, 1.0), 1.35));
+
+    // Subtle volumetric haze striations drifting slowly through the beam
+    float ray1 = 0.84 + 0.16 * sin(vUv.x * 37.699 + uTime * 0.25 + vWorldPos.y * 0.08);
+    float ray2 = 0.88 + 0.12 * cos(vWorldPos.x * 0.17 - vWorldPos.z * 0.13 + uTime * 0.42);
+    float hazeMod = mix(1.0, ray1 * ray2, uDustStrength);
+
+    float alpha = edgeSoft * topFade * bottomFade * axialDecay * hazeMod * uOpacity;
+    gl_FragColor = vec4(uColor * alpha, alpha);
+  }
+`;
 
 function getStatusAccentHex(status: JumbotronStatus): string {
   switch (status) {
@@ -1268,16 +1398,56 @@ const FloodlightPylon: React.FC<{
   position: [number, number, number];
   aimAt: [number, number, number];
   flareTexture: THREE.CanvasTexture;
-}> = React.memo(({ position, aimAt, flareTexture }) => {
+  weather: WeatherCondition;
+}> = React.memo(({ position, aimAt, flareTexture, weather }) => {
   const [px, , pz] = position;
   const towerHeight = 38;
-  const coneMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const isMist = weather === 'mist';
+  const isDrizzle = weather === 'drizzle';
 
   const headPos = useMemo(() => new THREE.Vector3(px, towerHeight, pz), [px, pz]);
   const targetVec = useMemo(() => new THREE.Vector3(...aimAt), [aimAt]);
   const scratchToCam = useMemo(() => new THREE.Vector3(), []);
-  const outerFlareColor = useMemo(() => new THREE.Color().setRGB(0.85, 1.85, 2.8), []);
-  const coreFlareColor = useMemo(() => new THREE.Color().setRGB(1.8, 2.5, 3.4), []);
+  const outerFlareColor = useMemo(() => new THREE.Color().setRGB(0.85, 1.85, 2.95), []);
+  const coreFlareColor = useMemo(() => new THREE.Color().setRGB(1.85, 2.6, 3.6), []);
+
+  const outerConeUniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color('#c8e1ff') },
+      uOpacity: { value: 0.065 },
+      uPower: { value: 2.1 },
+      uDustStrength: { value: 0.55 },
+    }),
+    []
+  );
+
+  const innerConeUniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color('#e6f2ff') },
+      uOpacity: { value: 0.05 },
+      uPower: { value: 2.6 },
+      uDustStrength: { value: 0.35 },
+    }),
+    []
+  );
+
+  useEffect(() => {
+    if (isMist) {
+      outerConeUniforms.uColor.value.set('#d4e7ff');
+      innerConeUniforms.uColor.value.set('#eff6ff');
+      outerConeUniforms.uDustStrength.value = 0.72;
+    } else if (isDrizzle) {
+      outerConeUniforms.uColor.value.set('#bcd9ff');
+      innerConeUniforms.uColor.value.set('#e2eeff');
+      outerConeUniforms.uDustStrength.value = 0.85;
+    } else {
+      outerConeUniforms.uColor.value.set('#c4dfff');
+      innerConeUniforms.uColor.value.set('#eaf3ff');
+      outerConeUniforms.uDustStrength.value = 0.42;
+    }
+  }, [isMist, isDrizzle, outerConeUniforms, innerConeUniforms]);
 
   const { yawAngle, pitchAngle, coneLength, conePos, coneQuat, coneAxis } = useMemo(() => {
     const dir = targetVec.clone().sub(headPos);
@@ -1286,7 +1456,7 @@ const FloodlightPylon: React.FC<{
     const horizontalDist = Math.hypot(dir.x, dir.z);
     const pitch = Math.atan2(-dir.y, horizontalDist);
 
-    const coneLen = Math.min(len * 0.84, 62);
+    const coneLen = Math.min(len * 0.86, 66);
     const dirNorm = dir.clone().normalize();
     const mid = headPos.clone().addScaledVector(dirNorm, coneLen * 0.5);
 
@@ -1305,16 +1475,60 @@ const FloodlightPylon: React.FC<{
     };
   }, [headPos, targetVec, px, pz]);
 
-  useFrame(({ camera }) => {
-    const mat = coneMatRef.current;
-    if (!mat) return;
+  const outerConeMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: VOLUMETRIC_CONE_VERTEX_SHADER,
+        fragmentShader: VOLUMETRIC_CONE_FRAGMENT_SHADER,
+        uniforms: outerConeUniforms,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    [outerConeUniforms]
+  );
+
+  const innerConeMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: VOLUMETRIC_CONE_VERTEX_SHADER,
+        fragmentShader: VOLUMETRIC_CONE_FRAGMENT_SHADER,
+        uniforms: innerConeUniforms,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    [innerConeUniforms]
+  );
+
+  useEffect(() => {
+    return () => {
+      outerConeMat.dispose();
+      innerConeMat.dispose();
+    };
+  }, [outerConeMat, innerConeMat]);
+
+  useFrame(({ camera, clock }) => {
+    const t = clock.getElapsedTime();
+    outerConeUniforms.uTime.value = isDrizzle ? t * 1.4 : t;
+    innerConeUniforms.uTime.value = isDrizzle ? t * 1.4 : t;
+
     scratchToCam.subVectors(camera.position, headPos).normalize();
     const dot = scratchToCam.dot(coneAxis);
     const absDot = Math.abs(dot);
-    // Subtle forward Mie scatter without washing out the pitch
+    // Natural forward Mie scatter modulated by weather haze density
     const forwardScatter = THREE.MathUtils.smoothstep(dot, -0.35, 0.85);
-    const axialFade = 1 - Math.pow(absDot, 2.2) * 0.44;
-    mat.opacity = 0.012 + (0.015 * forwardScatter + 0.007 * (1 - absDot)) * axialFade;
+    const axialFade = 1 - Math.pow(absDot, 2.2) * 0.4;
+    const baseOuter = isMist ? 0.105 : isDrizzle ? 0.088 : 0.052;
+    const baseInner = isMist ? 0.072 : isDrizzle ? 0.062 : 0.036;
+    const scatterBoost = 1 + 0.55 * forwardScatter + 0.25 * (1 - absDot);
+
+    outerConeUniforms.uOpacity.value = baseOuter * scatterBoost * axialFade;
+    innerConeUniforms.uOpacity.value = baseInner * scatterBoost * axialFade;
   });
 
   return (
@@ -1337,8 +1551,9 @@ const FloodlightPylon: React.FC<{
             <meshStandardMaterial
               color="#ffffff"
               emissive="#e8f3ff"
-              emissiveIntensity={2.8}
+              emissiveIntensity={3.2}
               roughness={0.1}
+              toneMapped={false}
             />
           </mesh>
           <mesh position={[0.94, 0, 0]} rotation={[0, Math.PI * 0.5, 0]}>
@@ -1370,18 +1585,14 @@ const FloodlightPylon: React.FC<{
         </group>
       </group>
 
-      {/* Camera-Angle-Responsive Volumetric Light Cone */}
-      <mesh position={conePos} quaternion={coneQuat}>
-        <coneGeometry args={[14.5, coneLength, 24, 1, true]} />
-        <meshBasicMaterial
-          ref={coneMatRef}
-          color="#cfe4ff"
-          transparent
-          opacity={0.038}
-          blending={THREE.AdditiveBlending}
-          depthWrite={false}
-          side={THREE.DoubleSide}
-        />
+      {/* Outer Soft Volumetric Haze Shaft (Fresnel edge falloff) */}
+      <mesh position={conePos} quaternion={coneQuat} material={outerConeMat}>
+        <cylinderGeometry args={[2.1, 17.5, coneLength, 28, 1, true]} />
+      </mesh>
+
+      {/* Inner Core Floodlight Beam */}
+      <mesh position={conePos} quaternion={coneQuat} material={innerConeMat}>
+        <cylinderGeometry args={[1.15, 9.2, coneLength, 22, 1, true]} />
       </mesh>
     </group>
   );
@@ -2394,6 +2605,55 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     [incident.homeTeam.code, incident.awayTeam.code]
   );
   const skyDomeGeo = useMemo(() => createSkyDomeGeometry(), []);
+  const skyDomeUniforms = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uZenithColor: { value: new THREE.Color('#02050b') },
+      uMidColor: { value: new THREE.Color('#081326') },
+      uHorizonColor: { value: new THREE.Color('#142542') },
+      uCityGlowColor: { value: new THREE.Color('#2c2438') },
+      uCloudDensity: { value: 0.34 },
+      uStarVisibility: { value: 0.72 },
+    }),
+    []
+  );
+  const skyDomeMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: SKY_DOME_VERTEX_SHADER,
+        fragmentShader: SKY_DOME_FRAGMENT_SHADER,
+        uniforms: skyDomeUniforms,
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false,
+      }),
+    [skyDomeUniforms]
+  );
+
+  useEffect(() => {
+    if (isMist) {
+      skyDomeUniforms.uZenithColor.value.set('#050a14');
+      skyDomeUniforms.uMidColor.value.set('#0c1a30');
+      skyDomeUniforms.uHorizonColor.value.set('#1c3252');
+      skyDomeUniforms.uCityGlowColor.value.set('#30354b');
+      skyDomeUniforms.uCloudDensity.value = 0.78;
+      skyDomeUniforms.uStarVisibility.value = 0.0;
+    } else if (isDrizzle) {
+      skyDomeUniforms.uZenithColor.value.set('#040810');
+      skyDomeUniforms.uMidColor.value.set('#091324');
+      skyDomeUniforms.uHorizonColor.value.set('#15243d');
+      skyDomeUniforms.uCityGlowColor.value.set('#28253a');
+      skyDomeUniforms.uCloudDensity.value = 0.86;
+      skyDomeUniforms.uStarVisibility.value = 0.0;
+    } else {
+      skyDomeUniforms.uZenithColor.value.set('#02050b');
+      skyDomeUniforms.uMidColor.value.set('#081326');
+      skyDomeUniforms.uHorizonColor.value.set('#142542');
+      skyDomeUniforms.uCityGlowColor.value.set('#36293f');
+      skyDomeUniforms.uCloudDensity.value = 0.36;
+      skyDomeUniforms.uStarVisibility.value = 0.85;
+    }
+  }, [isMist, isDrizzle, skyDomeUniforms]);
 
   // Multi-tiered seamless bowl geometries (allocated once)
   const bowlConcreteGeo = useMemo(() => createBowlConcreteGeometry(), []);
@@ -3046,6 +3306,7 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       catwalkLedGeo.dispose();
       grassTuftGeo.dispose();
       skyDomeGeo.dispose();
+      skyDomeMat.dispose();
       flashGeo.dispose();
       for (const buf of cornerFlagBuffers) {
         buf.geometry.dispose();
@@ -3067,6 +3328,7 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     catwalkLedGeo,
     grassTuftGeo,
     skyDomeGeo,
+    skyDomeMat,
     flashGeo,
     cornerFlagBuffers,
   ]);
@@ -3096,6 +3358,7 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     const isPlaying = playbackRef?.current.isPlaying ?? false;
 
     grassUniforms.uTime.value = t;
+    skyDomeUniforms.uTime.value = t;
 
     let nearGoal = false;
     let nearFlashEvent = false;
@@ -3254,38 +3517,45 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
 
   return (
     <group name="stadium_environment">
-      {/* Night Sky Dome */}
-      <mesh geometry={skyDomeGeo}>
-        <meshBasicMaterial vertexColors side={THREE.BackSide} fog={false} />
-      </mesh>
+      {/* Atmospheric Night/Dusk Sky Dome with City Glow & Drifting Clouds */}
+      <mesh geometry={skyDomeGeo} material={skyDomeMat} />
 
-      {/* Stadium Broadcast Lighting */}
-      <ambientLight intensity={0.34} color="#9db8e2" />
-      <hemisphereLight args={['#c2d8ff', '#163820', 0.56]} />
+      {/* Stadium Broadcast Lighting (Calibrated Key / Fill / Rim Contrast) */}
+      <ambientLight intensity={isMist ? 0.30 : isDrizzle ? 0.28 : 0.26} color="#9ab6e0" />
+      <hemisphereLight args={['#b8d4ff', '#174023', isMist ? 0.56 : 0.50]} />
 
       {/* Primary Shadow-Casting Key Floodlight Tightly Focused on Incident Zone */}
       <primitive object={keyLightTarget} />
       <directionalLight
         ref={keyLightRef}
         position={[fx - 22, 36, fz - 18]}
-        intensity={2.15}
-        color="#f5f9ff"
+        intensity={isMist ? 2.05 : isDrizzle ? 1.95 : 2.38}
+        color={isDrizzle ? '#eef5ff' : '#f6faff'}
         castShadow
-        shadow-mapSize-width={1024}
-        shadow-mapSize-height={1024}
-        shadow-camera-near={5}
-        shadow-camera-far={95}
-        shadow-camera-left={-22}
-        shadow-camera-right={22}
-        shadow-camera-top={22}
-        shadow-camera-bottom={-22}
-        shadow-bias={-0.00035}
-        shadow-normalBias={0.018}
+        shadow-mapSize-width={2048}
+        shadow-mapSize-height={2048}
+        shadow-camera-near={8}
+        shadow-camera-far={88}
+        shadow-camera-left={-18}
+        shadow-camera-right={18}
+        shadow-camera-top={18}
+        shadow-camera-bottom={-18}
+        shadow-bias={-0.00022}
+        shadow-normalBias={0.015}
+        shadow-radius={2.4}
       />
 
-      {/* Secondary Counter-Fill Lights for 360-Degree Camera Clarity */}
-      <directionalLight position={[fx + 28, 30, fz + 24]} intensity={0.9} color="#dbeafe" />
-      <directionalLight position={[fx - 15, 22, fz + 32]} intensity={0.45} color="#cbd5e1" />
+      {/* Secondary Counter-Fill & Cool-Cyan Rim Backlight for TV Separation */}
+      <directionalLight
+        position={[fx + 28, 30, fz + 24]}
+        intensity={isMist ? 0.85 : isDrizzle ? 0.82 : 0.76}
+        color="#cfe3ff"
+      />
+      <directionalLight
+        position={[fx - 12, 20, fz + 34]}
+        intensity={isMist ? 0.52 : 0.58}
+        color="#bae6fd"
+      />
 
       {/* Outer Stadium Track & Turf Runoff Apron */}
       <mesh position={[0, -0.014, 0]} rotation={[-Math.PI * 0.5, 0, 0]} receiveShadow>
@@ -3539,13 +3809,14 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       {/* Atmospheric Mist / Drizzle Motes & Floodlight Rain Streaks */}
       <StadiumAtmosphereParticles weather={weather} focusCenter={incident.focusCenter} />
 
-      {/* 4 Corner Floodlight Pylons + Angle-Responsive Volumetric Cones */}
+      {/* 4 Corner Floodlight Pylons + Weather-Responsive Volumetric Haze Shafts */}
       {floodlightPositions.map((pos, idx) => (
         <FloodlightPylon
           key={`pylon_${idx}`}
           position={pos}
           aimAt={[0, 0, 0]}
           flareTexture={flareTexture}
+          weather={weather}
         />
       ))}
     </group>
