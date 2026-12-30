@@ -1,0 +1,37 @@
+{
+  "hackatime-tracker": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/hackatime-hook.py",
+        "timeout": 25
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/hackatime-hook.py",
+        "timeout": 10
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/hackatime-hook.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/hackatime-hook.py",
+        "timeout": 10
+      }
+    ]
+  }
+}
