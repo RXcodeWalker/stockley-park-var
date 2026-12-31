@@ -955,7 +955,7 @@ export function createJerseyTexture(
   number: number,
   isKeeper = false
 ): THREE.CanvasTexture {
-  const key = `jersey_${kit.primary}_${kit.secondary}_${kit.accent}_${kit.pattern}_${number}_${isKeeper ? 1 : 0}_v2`;
+  const key = `jersey_${kit.primary}_${kit.secondary}_${kit.accent}_${kit.pattern}_${number}_${isKeeper ? 1 : 0}_v3`;
   const cached = textureCache.get(key);
   if (cached) return cached;
 
@@ -1056,27 +1056,41 @@ export function createJerseyTexture(
     }
   }
 
-  // Subtle match-worn sweat darkening (upper back spine, chest center, underarm sides)
-  const addSweatPatch = (cx: number, cy: number, rx: number, ry: number, alpha: number) => {
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(1, ry / rx);
-    const g = ctx.createRadialGradient(0, 0, rx * 0.08, 0, 0, rx);
-    g.addColorStop(0, `rgba(6, 10, 18, ${alpha})`);
-    g.addColorStop(0.55, `rgba(6, 10, 18, ${alpha * 0.45})`);
-    g.addColorStop(1, 'rgba(6, 10, 18, 0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(0, 0, rx, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+  // Match-worn moisture-darkened sweat patches (upper back spine, chest center, underarms)
+  const addSweatPatch = (cx: number, cy: number, rx: number, ry: number, alpha: number, seed: number) => {
+    const drawLobe = (ox: number, oy: number, lrx: number, lry: number, la: number) => {
+      ctx.save();
+      ctx.translate(cx + ox, cy + oy);
+      ctx.scale(1, lry / lrx);
+      const g = ctx.createRadialGradient(0, 0, lrx * 0.06, 0, 0, lrx);
+      g.addColorStop(0, `rgba(6, 10, 18, ${la})`);
+      g.addColorStop(0.52, `rgba(6, 10, 18, ${la * 0.42})`);
+      g.addColorStop(1, 'rgba(6, 10, 18, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, 0, lrx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+    drawLobe(0, 0, rx, ry, alpha);
+    // Feathered secondary lobes break up elliptical symmetry like real fabric wicking
+    for (let k = 0; k < 4; k++) {
+      const a = fastHash2d(seed + k * 7, 13) * Math.PI * 2;
+      const dist = 0.25 + fastHash2d(seed + k * 11, 29) * 0.3;
+      const ox = Math.cos(a) * rx * dist;
+      const oy = Math.sin(a) * ry * dist;
+      const scale = 0.42 + fastHash2d(seed + k * 19, 43) * 0.26;
+      drawLobe(ox, oy, rx * scale, ry * scale, alpha * 0.48);
+    }
   };
-  const sweatAlpha = isLightBg ? 0.14 : 0.22;
-  addSweatPatch(W * 0.25, 390, 130, 180, sweatAlpha * 0.72); // Chest center
-  addSweatPatch(W * 0.75, 355, 165, 220, sweatAlpha); // Upper back spine
-  addSweatPatch(W * 0.5, 260, 88, 175, sweatAlpha * 0.85); // Left underarm
-  addSweatPatch(0, 260, 88, 175, sweatAlpha * 0.85); // Right underarm
-  addSweatPatch(W, 260, 88, 175, sweatAlpha * 0.85); // Right underarm wrap
+  const sweatAlpha = isLightBg ? 0.15 : 0.22;
+  addSweatPatch(W * 0.25, 392, 126, 174, sweatAlpha * 0.72, 11); // Chest center
+  addSweatPatch(W * 0.75, 355, 162, 224, sweatAlpha * 0.96, 23); // Upper back spine
+  addSweatPatch(W * 0.5, 255, 86, 172, sweatAlpha * 0.88, 37); // Left underarm
+  addSweatPatch(0, 255, 86, 172, sweatAlpha * 0.88, 53); // Right underarm
+  addSweatPatch(W, 255, 86, 172, sweatAlpha * 0.88, 53); // Right underarm wrap
+  addSweatPatch(W * 0.25, 760, 112, 86, sweatAlpha * 0.36, 71); // Lower front waist moisture
+  addSweatPatch(W * 0.75, 770, 124, 92, sweatAlpha * 0.42, 89); // Lower back waist moisture
 
   // Stitched seams: side vertical flatlock seams & shoulder yoke seam
   ctx.save();
@@ -1252,7 +1266,7 @@ export function createJerseyTexture(
  * Shared procedural 512x512 woven athletic polyester normal map for jersey close-ups.
  */
 export function createJerseyNormalMap(): THREE.CanvasTexture {
-  const key = 'jersey_woven_normal_512_v1';
+  const key = 'jersey_woven_normal_512_v2';
   const cached = textureCache.get(key);
   if (cached) return cached;
 
@@ -1265,11 +1279,72 @@ export function createJerseyNormalMap(): THREE.CanvasTexture {
     return fallback;
   }
 
+  // Build smooth wrapping cloth-fold heightfield (armpits, waist bunching, shoulder blades)
+  const sampleFoldHeight = (u: number, v: number): number => {
+    const distWrap = (a: number, b: number) => {
+      let d = Math.abs(a - b);
+      if (d > 0.5) d = 1 - d;
+      return d;
+    };
+    let h = 0;
+
+    // Armpit radiating diagonal tension creases (left u=0.5, right u=0/1)
+    for (const ax of [0.0, 0.5]) {
+      const du = distWrap(u, ax);
+      if (du < 0.22 && v > 0.08 && v < 0.62) {
+        const dv = v - 0.24;
+        const env = Math.exp(-Math.pow(du / 0.13, 2)) * Math.exp(-Math.pow(dv / 0.17, 2));
+        const angle = Math.atan2(dv, du + 0.02);
+        h += Math.sin(angle * 7.5 + du * 18.0) * env * 0.42;
+      }
+    }
+
+    // Subtle waist tuck / bunching creases near lower hem (v ~ 0.68..0.96)
+    if (v > 0.64) {
+      const wEnv = Math.exp(-Math.pow((v - 0.84) / 0.14, 2));
+      const waveA = Math.sin(v * 52.0 + Math.sin(u * Math.PI * 6.0) * 1.45);
+      const waveB = Math.sin(v * 34.0 - u * Math.PI * 8.0) * 0.45;
+      h += (waveA + waveB) * wEnv * 0.24;
+    }
+
+    // Subtle shoulder-blade & chest tension ripples
+    const backDist = distWrap(u, 0.75);
+    const frontDist = distWrap(u, 0.25);
+    const shoulderEnv =
+      (Math.exp(-Math.pow((backDist - 0.075) / 0.065, 2)) +
+        Math.exp(-Math.pow((frontDist - 0.07) / 0.065, 2)) * 0.55) *
+      Math.exp(-Math.pow((v - 0.26) / 0.14, 2));
+    h += Math.sin(u * Math.PI * 16.0 + v * 28.0) * shoulderEnv * 0.2;
+
+    // Gentle vertical drape ripples down mid-torso
+    const midEnv = Math.exp(-Math.pow((v - 0.54) / 0.26, 2));
+    h += (valueNoise2d(u * 12.0, v * 8.0) - 0.5) * midEnv * 0.34;
+
+    return h;
+  };
+
+  const heights = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) {
+    const v = y / S;
+    for (let x = 0; x < S; x++) {
+      heights[y * S + x] = sampleFoldHeight(x / S, v);
+    }
+  }
+
   const img = ctx.createImageData(S, S);
   const data = img.data;
 
   for (let y = 0; y < S; y++) {
+    const yUp = Math.max(0, y - 1);
+    const yDn = Math.min(S - 1, y + 1);
     for (let x = 0; x < S; x++) {
+      const xLt = (x - 1 + S) % S;
+      const xRt = (x + 1) % S;
+
+      // Finite-difference slope from cloth crease heightfield
+      const dfx = (heights[y * S + xRt] - heights[y * S + xLt]) * 2.15;
+      const dfy = (heights[yDn * S + x] - heights[yUp * S + x]) * 2.15;
+
       // Interlocking knit / pique micro-weave pattern
       const wx = Math.sin(x * 1.15) * Math.cos((y + (x & 3)) * 1.15);
       const rib = Math.sin(y * 0.78) * 0.25;
@@ -1281,12 +1356,15 @@ export function createJerseyNormalMap(): THREE.CanvasTexture {
             ? 0.9
             : 0;
       const seamV =
-        Math.abs(x - 22) < 2 || Math.abs(x - (S * 0.5 - 22)) < 2 || Math.abs(x - (S * 0.5 + 22)) < 2
+        Math.abs(x - 22) < 2 ||
+        Math.abs(x - (S - 22)) < 2 ||
+        Math.abs(x - (S * 0.5 - 22)) < 2 ||
+        Math.abs(x - (S * 0.5 + 22)) < 2
           ? 0.75
           : 0;
 
-      const nx = wx * 0.28 + seamV * 0.45;
-      const ny = rib * 0.28 + seamH * 0.5;
+      const nx = wx * 0.28 + seamV * 0.48 - dfx;
+      const ny = rib * 0.28 + seamH * 0.52 - dfy;
       const nz = 1.0;
       const len = Math.hypot(nx, ny, nz) || 1;
 
@@ -1310,7 +1388,7 @@ export function createJerseyNormalMap(): THREE.CanvasTexture {
  * Shared 512x512 jersey roughness map with subtle match-worn sweat sheen variation.
  */
 export function createJerseyRoughnessMap(): THREE.CanvasTexture {
-  const key = 'jersey_roughness_512_v1';
+  const key = 'jersey_roughness_512_v2';
   const cached = textureCache.get(key);
   if (cached) return cached;
 
@@ -1354,6 +1432,8 @@ export function createJerseyRoughnessMap(): THREE.CanvasTexture {
   paintWetSpot(S * 0.5, 130, 44, 88, 0.7); // Left underarm
   paintWetSpot(0, 130, 44, 88, 0.7); // Right underarm
   paintWetSpot(S, 130, 44, 88, 0.7); // Right underarm wrap
+  paintWetSpot(S * 0.25, 380, 56, 44, 0.34); // Lower front waist moisture
+  paintWetSpot(S * 0.75, 385, 62, 46, 0.4); // Lower back waist moisture
 
   const tex = configureTexture(canvas, THREE.NoColorSpace, 4);
   tex.wrapS = THREE.RepeatWrapping;
@@ -2835,4 +2915,672 @@ export function createTechnicalApronTexture(): THREE.CanvasTexture {
   textureCache.set(key, tex);
   return tex;
 }
+
+// ============================================================================
+// Broadcast Character PBR Maps (Skin, Face, Hair, Stubble, Shorts, Socks, Tape)
+// ============================================================================
+
+/**
+ * Gently calibrates overly saturated neon, pure-white, or pure-black kit dyes so
+ * shirts, shorts, and socks hold fold shading and respond naturally under ACES
+ * filmic grading and stadium floodlights.
+ */
+export function calibrateBroadcastKitColor(hex: string): string {
+  const c = new THREE.Color(hex);
+  const hsl = { h: 0, s: 0, l: 0 };
+  c.getHSL(hsl);
+
+  // Softly compress ultra-vivid neon saturation toward authentic woven dye range
+  if (hsl.s > 0.68) {
+    hsl.s = 0.68 + (hsl.s - 0.68) * 0.32;
+  }
+  // Soften pure blinding whites (~0.90 cap) & pitch blacks (~0.065 floor)
+  if (hsl.l > 0.88) {
+    hsl.l = 0.88 + (hsl.l - 0.88) * 0.28;
+  } else if (hsl.l < 0.065) {
+    hsl.l = 0.065 + hsl.l * 0.25;
+  }
+
+  // Slight mid-high luminance control so bright reds/yellows/oranges don't clip
+  if (hsl.s > 0.52 && hsl.l > 0.48 && hsl.l < 0.8) {
+    hsl.l -= (hsl.l - 0.48) * 0.14;
+  }
+
+  c.setHSL(hsl.h, Math.min(1, hsl.s), Math.max(0, Math.min(1, hsl.l)));
+  return `#${c.getHexString()}`;
+}
+
+/**
+ * Neutral tintable 256x256 human body skin albedo modulation map (multiplies cleanly
+ * onto any player's skinTone hex without grey or orange color cast).
+ */
+export function createSkinAlbedoMap(): THREE.CanvasTexture {
+  const key = 'skin_albedo_mod_256_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const nBroad = valueNoise2d(x * 0.045, y * 0.045) - 0.5;
+      const nMid = valueNoise2d(x * 0.14 + 17.3, y * 0.14 + 9.1) - 0.5;
+      const nPore = fastHash2d(x + 131, y + 293) - 0.5;
+      const poreDim = nPore < -0.4 ? -7.5 : 0;
+
+      // Centered slightly below 255 so highlights stay grounded and pores read clearly
+      const luma = 245 + nBroad * 14 + nMid * 9 + nPore * 7 + poreDim;
+      // Ultra-gentle capillary micro-warmth (zero color shift across skin tones)
+      const warmth = nBroad * 4.5 + nMid * 2.5;
+      const idx = (y * S + x) * 4;
+      data[idx] = Math.max(204, Math.min(255, Math.round(luma + warmth * 0.6)));
+      data[idx + 1] = Math.max(200, Math.min(255, Math.round(luma - warmth * 0.12)));
+      data[idx + 2] = Math.max(198, Math.min(255, Math.round(luma - warmth * 0.32)));
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 4);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Neutral tintable 256x256 facial/head skin albedo modulation map tuned to Three.js
+ * SphereGeometry UVs (u=0.5 faces +X front face; v=1 top crown, v=0 under chin).
+ * Adds soft under-jaw/temple AO darkening and gentle cheek/nose capillary warmth.
+ */
+export function createHeadSkinAlbedoMap(): THREE.CanvasTexture {
+  const key = 'head_skin_albedo_mod_256_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let y = 0; y < S; y++) {
+    const v = 1 - y / S; // Three.js SphereGeometry UV v: 1=top, 0=bottom
+    for (let x = 0; x < S; x++) {
+      const u = x / S; // u=0.5 -> +X front face
+      const nBroad = valueNoise2d(x * 0.055 + 3.2, y * 0.055 + 7.7) - 0.5;
+      const nPore = fastHash2d(x + 71, y + 193) - 0.5;
+
+      let luma = 247 + nBroad * 10 + nPore * 6;
+      let warm = 0;
+
+      // Soft under-jaw & lower-neck ambient occlusion
+      if (v < 0.34) {
+        const t = (0.34 - v) / 0.34;
+        luma -= t * t * 28;
+      }
+      // Subtle hairline / crown edge AO darkening
+      if (v > 0.68) {
+        const t = (v - 0.68) / 0.32;
+        luma -= t * 18;
+      }
+      // Gentle temple side AO darkening flanking the face (u ~ 0.34 and 0.66)
+      const templeL = Math.exp(-Math.pow((u - 0.34) / 0.06, 2)) * Math.exp(-Math.pow((v - 0.52) / 0.14, 2));
+      const templeR = Math.exp(-Math.pow((u - 0.66) / 0.06, 2)) * Math.exp(-Math.pow((v - 0.52) / 0.14, 2));
+      luma -= (templeL + templeR) * 16;
+
+      // Very subtle cheek & nose-bridge dermal blush/warmth (neutral tint safe)
+      const cheekL = Math.exp(-Math.pow((u - 0.43) / 0.055, 2)) * Math.exp(-Math.pow((v - 0.45) / 0.065, 2));
+      const cheekR = Math.exp(-Math.pow((u - 0.57) / 0.055, 2)) * Math.exp(-Math.pow((v - 0.45) / 0.065, 2));
+      const noseW = Math.exp(-Math.pow((u - 0.5) / 0.025, 2)) * Math.exp(-Math.pow((v - 0.48) / 0.06, 2));
+      warm = (cheekL + cheekR) * 8.5 + noseW * 6.5;
+
+      // Soft recessed orbital shading around eyes (u ~ 0.445 / 0.555, v ~ 0.505)
+      const eyeL = Math.exp(-Math.pow((u - 0.448) / 0.028, 2)) * Math.exp(-Math.pow((v - 0.505) / 0.032, 2));
+      const eyeR = Math.exp(-Math.pow((u - 0.552) / 0.028, 2)) * Math.exp(-Math.pow((v - 0.505) / 0.032, 2));
+      luma -= (eyeL + eyeR) * 32;
+
+      const idx = (y * S + x) * 4;
+      data[idx] = Math.max(182, Math.min(255, Math.round(luma + warm * 0.65)));
+      data[idx + 1] = Math.max(176, Math.min(255, Math.round(luma - warm * 0.35)));
+      data[idx + 2] = Math.max(172, Math.min(255, Math.round(luma - warm * 0.55)));
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 4);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Body skin roughness/sweat map (256x256 NoColorSpace).
+ * Use with roughness=1.0 so matte skin (~0.65) and subtle floodlight sweat sheen (~0.46)
+ * respond accurately without waxy plastic highlights.
+ */
+export function createSkinRoughnessMap(): THREE.CanvasTexture {
+  const key = 'skin_roughness_256_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const nSweat = valueNoise2d(x * 0.038 + 5.1, y * 0.038 + 11.4);
+      const nMid = valueNoise2d(x * 0.14, y * 0.14) - 0.5;
+      const nPore = fastHash2d(x + 211, y + 67) - 0.5;
+
+      // Base athletic matte-satin skin (~0.65 = 166), subtle damp sheen patches (~0.45 = 115)
+      let rough = 166 + nMid * 20 + nPore * 16;
+      if (nSweat > 0.56) {
+        const sheenT = (nSweat - 0.56) / 0.44;
+        rough -= sheenT * 46;
+      }
+
+      const v = Math.max(108, Math.min(205, Math.round(rough)));
+      const idx = (y * S + x) * 4;
+      data[idx] = v;
+      data[idx + 1] = v;
+      data[idx + 2] = v;
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 4);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Facial skin roughness/sweat map tuned to SphereGeometry UVs (u=0.5 front +X):
+ * matte cheeks/temples/neck (~0.67) with slightly shinier forehead, nose bridge,
+ * and upper cheekbones (~0.42..0.48) catching realistic stadium floodlight bounce.
+ */
+export function createHeadSkinRoughnessMap(): THREE.CanvasTexture {
+  const key = 'head_skin_roughness_256_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let y = 0; y < S; y++) {
+    const v = 1 - y / S;
+    for (let x = 0; x < S; x++) {
+      const u = x / S;
+      const nPore = fastHash2d(x + 317, y + 89) - 0.5;
+      const nSweat = valueNoise2d(x * 0.08 + 2.4, y * 0.08 + 6.8) - 0.5;
+
+      // Matte cheeks & temples baseline (~0.67 = 171)
+      let rough = 171 + nPore * 16 + nSweat * 18;
+
+      // Sweaty forehead shine (u ~ 0.5, v ~ 0.62)
+      const forehead = Math.exp(-Math.pow((u - 0.5) / 0.11, 2)) * Math.exp(-Math.pow((v - 0.62) / 0.09, 2));
+      // Nose bridge specular highlight (u ~ 0.5, v ~ 0.49)
+      const nose = Math.exp(-Math.pow((u - 0.5) / 0.025, 2)) * Math.exp(-Math.pow((v - 0.49) / 0.075, 2));
+      // Subtle cheekbone sheen
+      const malarL = Math.exp(-Math.pow((u - 0.425) / 0.045, 2)) * Math.exp(-Math.pow((v - 0.46) / 0.045, 2));
+      const malarR = Math.exp(-Math.pow((u - 0.575) / 0.045, 2)) * Math.exp(-Math.pow((v - 0.46) / 0.045, 2));
+      // Chin tip slight sheen
+      const chin = Math.exp(-Math.pow((u - 0.5) / 0.04, 2)) * Math.exp(-Math.pow((v - 0.34) / 0.04, 2));
+
+      rough -= forehead * 52 + nose * 62 + (malarL + malarR) * 34 + chin * 30;
+
+      const rv = Math.max(96, Math.min(208, Math.round(rough)));
+      const idx = (y * S + x) * 4;
+      data[idx] = rv;
+      data[idx + 1] = rv;
+      data[idx + 2] = rv;
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 4);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Tileable 256x256 micro-pore skin normal map for close-up loupe realism.
+ */
+export function createSkinNormalMap(): THREE.CanvasTexture {
+  const key = 'skin_pores_normal_256_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const h = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      // Fine isotropic skin pore pits + subtle micro tension grain
+      const cell = fastHash2d(x, y);
+      const pit = cell < 0.22 ? -0.65 * (0.22 - cell) / 0.22 : (cell - 0.5) * 0.18;
+      const tension = (valueNoise2d(x * 0.18, y * 0.34) - 0.5) * 0.32;
+      h[y * S + x] = pit + tension;
+    }
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let y = 0; y < S; y++) {
+    const yU = (y - 1 + S) % S;
+    const yD = (y + 1) % S;
+    for (let x = 0; x < S; x++) {
+      const xL = (x - 1 + S) % S;
+      const xR = (x + 1) % S;
+      const nx = (h[y * S + xL] - h[y * S + xR]) * 1.45;
+      const ny = (h[yU * S + x] - h[yD * S + x]) * 1.45;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      const idx = (y * S + x) * 4;
+      data[idx] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round(((ny / len) * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round(((nz / len) * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 4);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Tileable 256x256 longitudinal hair-strand normal map giving anisotropic-like fiber
+ * break-up across hairstyles under stadium floodlights.
+ */
+export function createHairNormalMap(): THREE.CanvasTexture {
+  const key = 'hair_strands_normal_256_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      // Fine parallel strand ridges running crown-to-rim (along Y) with gentle wave
+      const wave = Math.sin(y * 0.08 + valueNoise2d(x * 0.09, y * 0.04) * 3.0) * 1.4;
+      const sx = x + wave;
+      const strandA = Math.sin(sx * 1.85);
+      const strandB = Math.sin(sx * 4.1 + fastHash2d(Math.floor(x * 0.5), 19) * 6.28) * 0.45;
+      const grain = (fastHash2d(x, y >> 2) - 0.5) * 0.25;
+
+      const nx = (strandA * 0.48 + strandB * 0.28 + grain);
+      const ny = Math.sin(y * 0.35 + sx * 0.2) * 0.14;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      const idx = (y * S + x) * 4;
+      data[idx] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round(((ny / len) * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round(((nz / len) * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 4);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Hairline / skin-fade alpha gradient texture (256x256 NoColorSpace) for partial
+ * sphere hair caps (v=1 top crown opaque -> v=0 bottom rim feathered transparently).
+ * Includes fine follicle break-up and natural temple/nape taper so fade/buzz/short
+ * styles blend into scalp instead of terminating like painted helmets.
+ */
+export function createHairFadeAlphaMap(): THREE.CanvasTexture {
+  const key = 'hair_fade_alpha_256_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let y = 0; y < S; y++) {
+    const v = 1 - y / S; // 1 = top crown, 0 = bottom temple/nape rim
+    for (let x = 0; x < S; x++) {
+      const u = x / S;
+      const nFollicle = fastHash2d(x * 2 + 13, y * 2 + 29);
+      const nCluster = valueNoise2d(x * 0.14, y * 0.11);
+
+      // Slightly higher fade curve around ears/temples (u ~ 0.30, 0.70), lower at back nape (u ~ 0/1)
+      const templeLift =
+        (Math.exp(-Math.pow((u - 0.31) / 0.1, 2)) + Math.exp(-Math.pow((u - 0.69) / 0.1, 2))) * 0.16;
+      // Soft slight forehead widow's peak break-up around u=0.5
+      const foreheadCurve = Math.exp(-Math.pow((u - 0.5) / 0.12, 2)) * 0.08;
+      const startV = 0.06 + templeLift + foreheadCurve;
+      const fullV = startV + 0.34;
+
+      let alpha = (v - startV) / Math.max(0.01, fullV - startV);
+      alpha = Math.max(0, Math.min(1, alpha));
+      // Smooth ease curve + organic follicle stipple breakup
+      alpha = alpha * alpha * (3 - 2 * alpha);
+      const stipple = (nFollicle * 0.55 + nCluster * 0.45);
+      alpha *= 0.68 + stipple * 0.44;
+      if (v > 0.62) alpha = Math.max(alpha, 0.94);
+
+      const av = Math.max(0, Math.min(255, Math.round(alpha * 255)));
+      const idx = (y * S + x) * 4;
+      data[idx] = av;
+      data[idx + 1] = av;
+      data[idx + 2] = av;
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 4);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+export type BeardVariant = 'none' | 'stubble' | 'beard' | 'goatee';
+
+/**
+ * Feathered follicle alpha map (256x256 NoColorSpace) wrapped onto the lower jawline
+ * cap for realistic stubble, trimmed beard, and goatee variation without harsh edges.
+ */
+export function createBeardStubbleAlphaMap(
+  variant: Exclude<BeardVariant, 'none'>
+): THREE.CanvasTexture {
+  const key = `beard_alpha_${variant}_256_v1`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let y = 0; y < S; y++) {
+    const v = 1 - y / S; // 1 = top of jaw sphere, 0 = bottom under-chin
+    for (let x = 0; x < S; x++) {
+      const u = x / S; // 0.5 = front chin (+X)
+      const duFront = Math.abs(u - 0.5);
+      const nFollicle = fastHash2d(x * 2 + 57, y * 2 + 17);
+      const nPatch = valueNoise2d(x * 0.16 + 3.1, y * 0.16 + 8.7);
+
+      let mask = 0;
+      if (variant === 'stubble') {
+        const horiz = Math.max(0, 1 - Math.pow(duFront / 0.24, 2.2));
+        const vert = v < 0.72 ? Math.max(0, Math.min(1, (0.72 - v) / 0.28)) : 0;
+        mask = horiz * vert * 0.44;
+      } else if (variant === 'beard') {
+        const horiz = Math.max(0, 1 - Math.pow(duFront / 0.25, 2.6));
+        const vert = v < 0.76 ? Math.max(0, Math.min(1, (0.76 - v) / 0.24)) : 0;
+        mask = horiz * vert * 0.82;
+      } else {
+        // Goatee / chinstrap focus right around the chin & mouth perimeter
+        const horiz = Math.max(0, 1 - Math.pow(duFront / 0.115, 2.4));
+        const vert = v < 0.68 ? Math.max(0, Math.min(1, (0.68 - v) / 0.24)) : 0;
+        mask = horiz * vert * 0.68;
+      }
+
+      // Soft lower neck fade so beard blends cleanly above throat
+      if (v < 0.18) {
+        mask *= v / 0.18;
+      }
+
+      const grain = 0.52 + nFollicle * 0.36 + nPatch * 0.26;
+      const av = Math.max(0, Math.min(255, Math.round(mask * grain * 255)));
+      const idx = (y * S + x) * 4;
+      data[idx] = av;
+      data[idx + 1] = av;
+      data[idx + 2] = av;
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 4);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Shared 256x256 woven stretch-twill shorts normal map with soft stride/hem tension folds.
+ */
+export function createShortsNormalMap(): THREE.CanvasTexture {
+  const key = 'shorts_weave_normal_256_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const h = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) {
+    const v = y / S;
+    for (let x = 0; x < S; x++) {
+      const u = x / S;
+      // Subtle diagonal stride creases & lower-hem bunching
+      const foldA = Math.sin(u * Math.PI * 10.0 + v * 12.0) * Math.exp(-Math.pow((v - 0.58) / 0.34, 2)) * 0.26;
+      const foldB = Math.sin(v * 34.0 + Math.cos(u * Math.PI * 6.0)) * Math.exp(-Math.pow((v - 0.86) / 0.14, 2)) * 0.22;
+      const noise = (valueNoise2d(u * 10.0, v * 8.0) - 0.5) * 0.24;
+      h[y * S + x] = foldA + foldB + noise;
+    }
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let y = 0; y < S; y++) {
+    const yU = Math.max(0, y - 1);
+    const yD = Math.min(S - 1, y + 1);
+    for (let x = 0; x < S; x++) {
+      const xL = (x - 1 + S) % S;
+      const xR = (x + 1) % S;
+      const dfx = (h[y * S + xR] - h[y * S + xL]) * 2.0;
+      const dfy = (h[yD * S + x] - h[yU * S + x]) * 2.0;
+
+      // Diagonal twill micro-weave + double-stitched hem ridge
+      const twill = Math.sin((x + y) * 1.45) * 0.24;
+      const seamH = Math.abs(y - (S - 24)) < 2 ? 0.8 : 0;
+
+      const nx = twill * 0.65 - dfx;
+      const ny = twill * 0.55 + seamH * 0.55 - dfy;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      const idx = (y * S + x) * 4;
+      data[idx] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round(((ny / len) * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round(((nz / len) * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 4);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Shared 256x256 vertical ribbed knit compression sock normal map with reinforced
+ * ankle/cuff bands and subtle shin-pad stretch relief.
+ */
+export function createSockKnitNormalMap(): THREE.CanvasTexture {
+  const key = 'sock_rib_knit_normal_256_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let y = 0; y < S; y++) {
+    const v = y / S;
+    // Stronger ribbing near top fold-over cuff (v < 0.22) and ankle zone (v > 0.72)
+    const ribStrength = v < 0.22 || v > 0.72 ? 0.58 : 0.4;
+    const bandSeam =
+      Math.abs(y - 52) < 2 || Math.abs(y - 186) < 2 ? 0.72 : 0;
+    for (let x = 0; x < S; x++) {
+      // Fine vertical compression ribs + interlock horizontal loops
+      const rib = Math.sin(x * 1.18) * ribStrength;
+      const knitLoop = Math.sin(y * 1.9 + (x & 3) * 0.7) * 0.18;
+      // Subtle ankle crease ripples near bottom
+      const ankleCrease = v > 0.78 ? Math.sin(y * 0.92 + Math.sin(x * 0.08) * 1.2) * 0.26 : 0;
+
+      const nx = rib;
+      const ny = knitLoop + bandSeam + ankleCrease;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      const idx = (y * S + x) * 4;
+      data[idx] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round(((ny / len) * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round(((nz / len) * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Shared 128x128 cloth athletic ankle-tape normal map (subtle overlapping wrap ridges).
+ */
+export function createAthleticTapeNormalMap(): THREE.CanvasTexture {
+  const key = 'athletic_tape_normal_128_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 128;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      // Spiral wrap overlap ridges + cotton mesh cross-hatch
+      const wrap = Math.sin(y * 0.42 + x * 0.05) * 0.36;
+      const weaveX = Math.sin(x * 2.1) * 0.14;
+      const weaveY = Math.sin(y * 2.1) * 0.14;
+
+      const nx = weaveX;
+      const ny = wrap + weaveY;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      const idx = (y * S + x) * 4;
+      data[idx] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round(((ny / len) * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round(((nz / len) * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 4);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
 
