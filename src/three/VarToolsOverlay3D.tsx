@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { ActiveVarTool, CalibrationState, GltTruth, PITCH, VarIncident } from '../types/var';
@@ -13,6 +13,263 @@ export interface VarToolsOverlay3DProps {
   showGroundTruth?: boolean;
 }
 
+const CURTAIN_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vWorldPos;
+  void main() {
+    vUv = uv;
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const CURTAIN_FRAGMENT_SHADER = /* glsl */ `
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  uniform float uHeight;
+  uniform float uTickStep;
+  uniform float uDashed;
+  uniform float uTime;
+  varying vec2 vUv;
+  varying vec3 vWorldPos;
+
+  void main() {
+    float h = vUv.y;
+
+    // Smooth vertical glass gradient: luminous anchor near turf, feather out toward top
+    float baseBoost = exp(-h * 5.2) * 0.85;
+    float midBody = (1.0 - smoothstep(0.0, 0.98, h)) * 0.42;
+    float topFade = 1.0 - smoothstep(0.76, 1.0, h);
+    float bottomFeather = smoothstep(0.0, 0.015, h);
+
+    // Subtle broadcast height calibration ticks (fine horizontal optical hairlines)
+    float heightMeters = h * uHeight;
+    float tickFrac = fract(heightMeters / max(0.05, uTickStep));
+    float tickLine = 1.0 - smoothstep(0.0, 0.032, min(tickFrac, 1.0 - tickFrac));
+    float tickFade = (1.0 - smoothstep(0.0, 0.96, h)) * smoothstep(0.04, 0.12, h);
+
+    // Subtle horizontal optical scan weave (very restrained)
+    float scanWave = 0.92 + 0.08 * sin(heightMeters * 28.0 - uTime * 1.4);
+
+    // Optional dashed projection pattern along pitch width (world Z)
+    float dashMask = 1.0;
+    if (uDashed > 0.5) {
+      float zSeg = fract((vWorldPos.z + 50.0) / 1.6);
+      dashMask = mix(0.28, 1.0, smoothstep(0.06, 0.12, zSeg) * (1.0 - smoothstep(0.62, 0.68, zSeg)));
+    }
+
+    // Ultra-crisp optical edge hairlines at base seam & subtle top bound
+    float baseSeam = (1.0 - smoothstep(0.0, 0.022, h)) * 0.9;
+    float topRim = smoothstep(0.955, 0.985, h) * (1.0 - smoothstep(0.985, 1.0, h)) * 0.5;
+
+    float alpha = (baseBoost + midBody + tickLine * 0.28 * tickFade + baseSeam + topRim) * topFade * bottomFeather * scanWave * dashMask * uOpacity;
+    alpha = clamp(alpha, 0.0, 0.72);
+
+    // Keep curtain color strictly under bloom threshold (1.22) so zero blown-out neon haze
+    vec3 col = uColor * (0.86 + baseSeam * 0.34 + tickLine * 0.24 * tickFade);
+    gl_FragColor = vec4(col, alpha);
+  }
+`;
+
+const FOOTPRINT_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const FOOTPRINT_FRAGMENT_SHADER = /* glsl */ `
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  varying vec2 vUv;
+
+  void main() {
+    // Gaussian-like cross-axis falloff for realistic optical turf scatter
+    float d = abs(vUv.x - 0.5) * 2.0;
+    float falloff = exp(-d * d * 5.2);
+    float edgeClamp = 1.0 - smoothstep(0.84, 1.0, d);
+    float alpha = falloff * edgeClamp * uOpacity;
+    // Stay below bloom threshold so the crisp laser core handles selective bloom
+    gl_FragColor = vec4(uColor * 0.95, alpha);
+  }
+`;
+
+const MARGIN_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vWorldPos;
+  void main() {
+    vUv = uv;
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const MARGIN_FRAGMENT_SHADER = /* glsl */ `
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  uniform float uStripeFreq;
+  varying vec2 vUv;
+  varying vec3 vWorldPos;
+
+  void main() {
+    // Subtle diagonal broadcast hatch lines like real Premier League SAOT margin fills
+    float diag = fract((vWorldPos.x + vWorldPos.z * 0.48) * uStripeFreq);
+    float stripe = smoothstep(0.32, 0.38, diag) * (1.0 - smoothstep(0.58, 0.64, diag));
+    // Soft emphasis near the two bounding lines (u = 0 and u = 1)
+    float edgeDist = min(vUv.x, 1.0 - vUv.x);
+    float edgeBoost = exp(-edgeDist * 10.0) * 0.55;
+    float alpha = (0.48 + stripe * 0.42 + edgeBoost) * uOpacity;
+    gl_FragColor = vec4(uColor * 0.92, clamp(alpha, 0.0, 0.45));
+  }
+`;
+
+const DISC_GLOW_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const DISC_GLOW_FRAGMENT_SHADER = /* glsl */ `
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  varying vec2 vUv;
+
+  void main() {
+    vec2 centered = (vUv - 0.5) * 2.0;
+    float r = length(centered);
+    float glow = exp(-r * r * 4.0) * (1.0 - smoothstep(0.85, 1.0, r));
+    gl_FragColor = vec4(uColor * 0.92, glow * uOpacity);
+  }
+`;
+
+function createOpticalCurtainMaterial(
+  colorHex: string,
+  opacity: number,
+  height: number,
+  tickStep = 0.5,
+  dashed = false
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: CURTAIN_VERTEX_SHADER,
+    fragmentShader: CURTAIN_FRAGMENT_SHADER,
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uOpacity: { value: opacity },
+      uHeight: { value: height },
+      uTickStep: { value: tickStep },
+      uDashed: { value: dashed ? 1.0 : 0.0 },
+      uTime: { value: 0 },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.NormalBlending,
+  });
+}
+
+function createGroundFootprintMaterial(colorHex: string, opacity = 0.42): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: FOOTPRINT_VERTEX_SHADER,
+    fragmentShader: FOOTPRINT_FRAGMENT_SHADER,
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uOpacity: { value: opacity },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+}
+
+function createMarginStripMaterial(
+  colorHex: string,
+  opacity = 0.2,
+  stripeFreq = 3.2
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: MARGIN_VERTEX_SHADER,
+    fragmentShader: MARGIN_FRAGMENT_SHADER,
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uOpacity: { value: opacity },
+      uStripeFreq: { value: stripeFreq },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+  });
+}
+
+function createDiscGlowMaterial(colorHex: string, opacity = 0.35): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: DISC_GLOW_VERTEX_SHADER,
+    fragmentShader: DISC_GLOW_FRAGMENT_SHADER,
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uOpacity: { value: opacity },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+}
+
+const CardinalReticleTicks: React.FC<{
+  innerRadius: number;
+  length: number;
+  thickness?: number;
+  color: string;
+  emissiveIntensity?: number;
+  y?: number;
+}> = ({ innerRadius, length, thickness = 0.012, color, emissiveIntensity = 1.48, y = 0.02 }) => {
+  const mid = innerRadius + length * 0.5;
+  return (
+    <group position={[0, y, 0]}>
+      <mesh position={[mid, 0, 0]}>
+        <boxGeometry args={[length, 0.004, thickness]} />
+        <meshStandardMaterial
+          color={color}
+          emissive={color}
+          emissiveIntensity={emissiveIntensity}
+          toneMapped={false}
+        />
+      </mesh>
+      <mesh position={[-mid, 0, 0]}>
+        <boxGeometry args={[length, 0.004, thickness]} />
+        <meshStandardMaterial
+          color={color}
+          emissive={color}
+          emissiveIntensity={emissiveIntensity}
+          toneMapped={false}
+        />
+      </mesh>
+      <mesh position={[0, 0, mid]}>
+        <boxGeometry args={[thickness, 0.004, length]} />
+        <meshStandardMaterial
+          color={color}
+          emissive={color}
+          emissiveIntensity={emissiveIntensity}
+          toneMapped={false}
+        />
+      </mesh>
+      <mesh position={[0, 0, -mid]}>
+        <boxGeometry args={[thickness, 0.004, length]} />
+        <meshStandardMaterial
+          color={color}
+          emissive={color}
+          emissiveIntensity={emissiveIntensity}
+          toneMapped={false}
+        />
+      </mesh>
+    </group>
+  );
+};
+
 const OffsideLineAssembly: React.FC<{
   lineX: number;
   point: [number, number, number] | null;
@@ -21,63 +278,133 @@ const OffsideLineAssembly: React.FC<{
   const dropY = point ? Math.max(0.02, point[1]) : 0;
   const dropZ = point ? point[2] : 0;
 
+  const { footprintMat, curtainMat, discGlowMat } = useMemo(() => {
+    return {
+      footprintMat: createGroundFootprintMaterial(color, 0.44),
+      curtainMat: createOpticalCurtainMaterial(color, 0.24, 1.9, 0.5, false),
+      discGlowMat: createDiscGlowMaterial(color, 0.34),
+    };
+  }, [color]);
+
+  useEffect(() => {
+    return () => {
+      footprintMat.dispose();
+      curtainMat.dispose();
+      discGlowMat.dispose();
+    };
+  }, [footprintMat, curtainMat, discGlowMat]);
+
+  useFrame(({ clock }) => {
+    curtainMat.uniforms.uTime.value = clock.getElapsedTime();
+  });
+
   return (
     <group>
-      {/* Razor-crisp Glowing Ground Laser Line Across Full Pitch Width */}
+      {/* Feathered Additive Ground Optical Footprint */}
+      <mesh position={[lineX, 0.012, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
+        <planeGeometry args={[0.32, PITCH.WIDTH]} />
+        <primitive object={footprintMat} attach="material" />
+      </mesh>
+
+      {/* Razor-Crisp Laser Core Line Across Full Pitch Width (tuned for selective bloom threshold 1.22) */}
       <mesh position={[lineX, 0.016, 0]}>
-        <boxGeometry args={[0.032, 0.008, PITCH.WIDTH]} />
+        <boxGeometry args={[0.022, 0.006, PITCH.WIDTH]} />
         <meshStandardMaterial
-          color={color}
+          color="#f8fafc"
           emissive={color}
-          emissiveIntensity={2.1}
+          emissiveIntensity={1.58}
           toneMapped={false}
         />
       </mesh>
-      {/* Subtle Outer Ground Glow Halo */}
-      <mesh position={[lineX, 0.012, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
-        <planeGeometry args={[0.14, PITCH.WIDTH]} />
-        <meshBasicMaterial
-          color={color}
-          transparent
-          opacity={0.22}
-          depthWrite={false}
-        />
+
+      {/* Subtle Feathered Optical Vertical Projection Curtain */}
+      <mesh position={[lineX, 0.95, 0]} rotation={[0, Math.PI * 0.5, 0]}>
+        <planeGeometry args={[PITCH.WIDTH, 1.9]} />
+        <primitive object={curtainMat} attach="material" />
       </mesh>
 
-      {/* Vertical Plumb Drop Pillar from Snapped Body Part Straight Down to Turf */}
+      {/* Vertical Plumb Drop Assembly & Optical Caliper Marker from Snapped Body Part */}
       {point && (
         <group position={[lineX, 0, dropZ]}>
+          {/* Outer Soft Plumb Sleeve */}
           <mesh position={[0, dropY * 0.5 + 0.015, 0]}>
-            <cylinderGeometry args={[0.012, 0.012, Math.max(0.02, dropY), 10]} />
-            <meshStandardMaterial
+            <cylinderGeometry args={[0.024, 0.024, Math.max(0.02, dropY), 12]} />
+            <meshBasicMaterial
               color={color}
-              emissive={color}
-              emissiveIntensity={2.2}
-              toneMapped={false}
+              transparent
+              opacity={0.18}
+              blending={THREE.AdditiveBlending}
+              depthWrite={false}
             />
           </mesh>
-          {/* Glowing Body-Part Calibration Cursor */}
-          <mesh position={[0, dropY, 0]}>
-            <sphereGeometry args={[0.04, 14, 14]} />
+          {/* Razor Plumb Core */}
+          <mesh position={[0, dropY * 0.5 + 0.015, 0]}>
+            <cylinderGeometry args={[0.008, 0.008, Math.max(0.02, dropY), 10]} />
             <meshStandardMaterial
-              color="#ffffff"
+              color="#f8fafc"
               emissive={color}
-              emissiveIntensity={2.4}
+              emissiveIntensity={1.65}
               toneMapped={false}
             />
           </mesh>
-          {/* Turf Plumb Target Ring */}
+
+          {/* Optical Body-Part Calibration Cursor (micro-core + caliper ring) */}
+          <group position={[0, dropY, 0]}>
+            <mesh>
+              <sphereGeometry args={[0.028, 16, 16]} />
+              <meshStandardMaterial
+                color="#ffffff"
+                emissive={color}
+                emissiveIntensity={1.72}
+                toneMapped={false}
+              />
+            </mesh>
+            <mesh rotation={[0, Math.PI * 0.5, 0]}>
+              <torusGeometry args={[0.068, 0.0045, 10, 32]} />
+              <meshStandardMaterial
+                color={color}
+                emissive={color}
+                emissiveIntensity={1.45}
+                toneMapped={false}
+              />
+            </mesh>
+          </group>
+
+          {/* Turf Optical Footprint Disc */}
+          <mesh position={[0, 0.015, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
+            <planeGeometry args={[0.42, 0.42]} />
+            <primitive object={discGlowMat} attach="material" />
+          </mesh>
+          {/* Concentric Turf Plumb Target Rings */}
           <mesh position={[0, 0.019, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
-            <ringGeometry args={[0.08, 0.13, 28]} />
+            <ringGeometry args={[0.072, 0.098, 32]} />
             <meshStandardMaterial
               color={color}
               emissive={color}
-              emissiveIntensity={2.0}
+              emissiveIntensity={1.52}
               side={THREE.DoubleSide}
               depthWrite={false}
               toneMapped={false}
             />
           </mesh>
+          <mesh position={[0, 0.018, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
+            <ringGeometry args={[0.135, 0.148, 32]} />
+            <meshBasicMaterial
+              color={color}
+              transparent
+              opacity={0.5}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
+          </mesh>
+          <CardinalReticleTicks
+            innerRadius={0.105}
+            length={0.075}
+            thickness={0.01}
+            color={color}
+            emissiveIntensity={1.45}
+            y={0.02}
+          />
         </group>
       )}
     </group>
@@ -93,12 +420,11 @@ const GltHawkeyeOverlay: React.FC<{
     [glt.headline, glt.isGoal]
   );
 
-  useFrame(({ clock }) => {
-    if (pulseRef.current) {
-      const s = 1 + Math.sin(clock.getElapsedTime() * 4.2) * 0.08;
-      pulseRef.current.scale.set(s, s, 1);
-    }
-  });
+  useEffect(() => {
+    return () => {
+      badgeTexture.dispose();
+    };
+  }, [badgeTexture]);
 
   const r = PITCH.BALL_RADIUS; // 0.11m
   const [bx, by, bz] = glt.ballCenterPos;
@@ -106,13 +432,37 @@ const GltHawkeyeOverlay: React.FC<{
   const accent = glt.isGoal ? '#10b981' : '#ff2e4c';
   const dropY = Math.max(0.03, by);
 
+  const { goalCurtainMat, goalFootprintMat, spanFootprintMat } = useMemo(() => {
+    return {
+      goalCurtainMat: createOpticalCurtainMaterial(accent, 0.34, PITCH.GOAL_HEIGHT, 0.4, false),
+      goalFootprintMat: createGroundFootprintMaterial('#00e5ff', 0.42),
+      spanFootprintMat: createGroundFootprintMaterial(accent, 0.38),
+    };
+  }, [accent]);
+
+  useEffect(() => {
+    return () => {
+      goalCurtainMat.dispose();
+      goalFootprintMat.dispose();
+      spanFootprintMat.dispose();
+    };
+  }, [goalCurtainMat, goalFootprintMat, spanFootprintMat]);
+
+  useFrame(({ clock }) => {
+    const t = clock.getElapsedTime();
+    goalCurtainMat.uniforms.uTime.value = t;
+    if (pulseRef.current) {
+      const s = 1 + Math.sin(t * 4.0) * 0.06;
+      pulseRef.current.scale.set(s, s, 1);
+    }
+  });
+
   const dxFromGoalLine = Math.abs(bx - gx);
   const intersectsGoalPlane = dxFromGoalLine < r;
   const sliceRadius = intersectsGoalPlane
     ? Math.sqrt(Math.max(0.0001, r * r - dxFromGoalLine * dxFromGoalLine))
     : 0;
 
-  // Inner trailing edge or leading edge vs goal line
   const overhangStart = bx - r;
   const overhangEnd = bx + r;
   const spanMin = Math.min(overhangStart, gx);
@@ -122,43 +472,43 @@ const GltHawkeyeOverlay: React.FC<{
 
   return (
     <group name="glt_hawkeye_replay_3d">
-      {/* Glowing Goal-Line Calibration Plane at x = gltTruth.goalLineX */}
+      {/* Feathered Goal-Line Optical Turf Footprint */}
+      <mesh position={[gx, 0.013, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
+        <planeGeometry args={[0.26, PITCH.GOAL_HALF_WIDTH * 2 + 2.6]} />
+        <primitive object={goalFootprintMat} attach="material" />
+      </mesh>
+      {/* Crisp Goal-Line Calibration Laser at x = gltTruth.goalLineX */}
       <mesh position={[gx, 0.018, 0]}>
-        <boxGeometry args={[0.02, 0.012, PITCH.GOAL_HALF_WIDTH * 2 + 2.4]} />
+        <boxGeometry args={[0.016, 0.008, PITCH.GOAL_HALF_WIDTH * 2 + 2.4]} />
         <meshStandardMaterial
-          color="#00e5ff"
+          color="#e0f2fe"
           emissive="#00e5ff"
-          emissiveIntensity={2.35}
+          emissiveIntensity={1.65}
           toneMapped={false}
         />
       </mesh>
+      {/* Volumetric Feathered Goal-Line Optical Plane */}
       <mesh position={[gx, PITCH.GOAL_HEIGHT * 0.5, 0]} rotation={[0, Math.PI * 0.5, 0]}>
         <planeGeometry args={[PITCH.GOAL_HALF_WIDTH * 2 + 0.8, PITCH.GOAL_HEIGHT]} />
-        <meshBasicMaterial
-          color={accent}
-          transparent
-          opacity={0.14}
-          side={THREE.DoubleSide}
-          depthWrite={false}
-        />
+        <primitive object={goalCurtainMat} attach="material" />
       </mesh>
       <mesh position={[gx, PITCH.GOAL_HEIGHT + 0.015, 0]}>
-        <boxGeometry args={[0.018, 0.01, PITCH.GOAL_HALF_WIDTH * 2 + 0.8]} />
+        <boxGeometry args={[0.012, 0.006, PITCH.GOAL_HALF_WIDTH * 2 + 0.8]} />
         <meshStandardMaterial
           color={accent}
           emissive={accent}
-          emissiveIntensity={2.0}
+          emissiveIntensity={1.42}
           toneMapped={false}
         />
       </mesh>
 
       {/* Millimeter Cross-Section Torus Ring Projected onto Goal-Line Plane (x = gx) */}
       <mesh position={[gx, by, bz]} rotation={[0, Math.PI * 0.5, 0]}>
-        <torusGeometry args={[r + 0.004, 0.0042, 12, 48]} />
+        <torusGeometry args={[r + 0.004, 0.0038, 12, 56]} />
         <meshStandardMaterial
-          color="#00e5ff"
+          color="#e0f2fe"
           emissive="#00e5ff"
-          emissiveIntensity={2.2}
+          emissiveIntensity={1.6}
           toneMapped={false}
         />
       </mesh>
@@ -166,27 +516,27 @@ const GltHawkeyeOverlay: React.FC<{
       {/* Exact Goal-Plane Intersection Slice Torus When Ball Overlaps Line */}
       {intersectsGoalPlane && sliceRadius > 0.006 && (
         <mesh position={[gx, by, bz]} rotation={[0, Math.PI * 0.5, 0]}>
-          <torusGeometry args={[sliceRadius, 0.0055, 12, 48]} />
+          <torusGeometry args={[sliceRadius, 0.0048, 12, 56]} />
           <meshStandardMaterial
-            color="#f59e0b"
+            color="#fef3c7"
             emissive="#f59e0b"
-            emissiveIntensity={2.45}
+            emissiveIntensity={1.72}
             toneMapped={false}
           />
         </mesh>
       )}
 
-      {/* Translucent Glowing Hawk-Eye Calibration Sphere at gltTruth.ballCenterPos */}
+      {/* Translucent Optical Hawk-Eye Calibration Sphere at gltTruth.ballCenterPos */}
       <group position={[bx, by, bz]}>
         <mesh>
           <sphereGeometry args={[r, 32, 24]} />
           <meshStandardMaterial
             color={accent}
             emissive={accent}
-            emissiveIntensity={1.55}
+            emissiveIntensity={1.15}
             transparent
-            opacity={0.44}
-            roughness={0.18}
+            opacity={0.38}
+            roughness={0.2}
             depthWrite={false}
             toneMapped={false}
           />
@@ -195,29 +545,29 @@ const GltHawkeyeOverlay: React.FC<{
         <mesh>
           <icosahedronGeometry args={[r * 1.006, 2]} />
           <meshBasicMaterial
-            color="#ffffff"
+            color="#f8fafc"
             wireframe
             transparent
-            opacity={0.42}
+            opacity={0.36}
             depthWrite={false}
           />
         </mesh>
         {/* Equator & Meridian Calibration Torus Rings Around Sphere */}
         <mesh>
-          <torusGeometry args={[r + 0.003, 0.0035, 10, 48]} />
+          <torusGeometry args={[r + 0.003, 0.0032, 10, 56]} />
           <meshStandardMaterial
             color={accent}
             emissive={accent}
-            emissiveIntensity={2.2}
+            emissiveIntensity={1.55}
             toneMapped={false}
           />
         </mesh>
         <mesh rotation={[Math.PI * 0.5, 0, 0]}>
-          <torusGeometry args={[r + 0.003, 0.003, 10, 48]} />
+          <torusGeometry args={[r + 0.003, 0.0028, 10, 56]} />
           <meshStandardMaterial
             color="#00e5ff"
             emissive="#00e5ff"
-            emissiveIntensity={2.0}
+            emissiveIntensity={1.48}
             toneMapped={false}
           />
         </mesh>
@@ -227,21 +577,26 @@ const GltHawkeyeOverlay: React.FC<{
       <group position={[0, 0, bz]}>
         {/* Vertical Plumb Drop Pillar */}
         <mesh position={[bx, dropY * 0.5 + 0.015, 0]}>
-          <cylinderGeometry args={[0.008, 0.008, dropY, 10]} />
+          <cylinderGeometry args={[0.006, 0.006, dropY, 10]} />
           <meshStandardMaterial
             color={accent}
             emissive={accent}
-            emissiveIntensity={2.1}
+            emissiveIntensity={1.5}
             toneMapped={false}
           />
         </mesh>
+        {/* Soft Clearance Foot Glow */}
+        <mesh position={[spanMid, 0.014, 0]} rotation={[-Math.PI * 0.5, 0, Math.PI * 0.5]}>
+          <planeGeometry args={[0.18, spanLen]} />
+          <primitive object={spanFootprintMat} attach="material" />
+        </mesh>
         {/* Turf Millimeter Clearance Span Strip */}
         <mesh position={[spanMid, 0.019, 0]}>
-          <boxGeometry args={[spanLen, 0.008, 0.036]} />
+          <boxGeometry args={[spanLen, 0.006, 0.026]} />
           <meshStandardMaterial
-            color={accent}
+            color="#f8fafc"
             emissive={accent}
-            emissiveIntensity={2.0}
+            emissiveIntensity={1.52}
             toneMapped={false}
           />
         </mesh>
@@ -251,11 +606,11 @@ const GltHawkeyeOverlay: React.FC<{
           position={[bx, 0.02, 0]}
           rotation={[-Math.PI * 0.5, 0, 0]}
         >
-          <ringGeometry args={[r - 0.006, r + 0.02, 36]} />
+          <ringGeometry args={[r - 0.006, r + 0.016, 40]} />
           <meshStandardMaterial
             color={accent}
             emissive={accent}
-            emissiveIntensity={2.15}
+            emissiveIntensity={1.56}
             side={THREE.DoubleSide}
             depthWrite={false}
             toneMapped={false}
@@ -263,20 +618,20 @@ const GltHawkeyeOverlay: React.FC<{
         </mesh>
         {/* Trailing & Leading Ball Tangent Ticks */}
         <mesh position={[bx - r, 0.022, 0]}>
-          <boxGeometry args={[0.007, 0.01, 0.34]} />
+          <boxGeometry args={[0.006, 0.008, 0.34]} />
           <meshStandardMaterial
-            color="#f59e0b"
+            color="#fef3c7"
             emissive="#f59e0b"
-            emissiveIntensity={2.2}
+            emissiveIntensity={1.58}
             toneMapped={false}
           />
         </mesh>
         <mesh position={[bx + r, 0.022, 0]}>
-          <boxGeometry args={[0.007, 0.01, 0.34]} />
+          <boxGeometry args={[0.006, 0.008, 0.34]} />
           <meshStandardMaterial
-            color="#f59e0b"
+            color="#fef3c7"
             emissive="#f59e0b"
-            emissiveIntensity={2.2}
+            emissiveIntensity={1.58}
             toneMapped={false}
           />
         </mesh>
@@ -284,11 +639,11 @@ const GltHawkeyeOverlay: React.FC<{
 
       {/* Telemetry Leader Line + Floating Hawk-Eye GLT Readout Billboard */}
       <mesh position={[bx, by + r + 0.14, bz]}>
-        <cylinderGeometry args={[0.005, 0.005, 0.26, 8]} />
+        <cylinderGeometry args={[0.004, 0.004, 0.26, 8]} />
         <meshStandardMaterial
           color="#00e5ff"
           emissive="#00e5ff"
-          emissiveIntensity={1.9}
+          emissiveIntensity={1.45}
           toneMapped={false}
         />
       </mesh>
@@ -317,9 +672,52 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
   const hoverRingRef = useRef<THREE.Mesh>(null);
   const gtRingRef = useRef<THREE.Mesh>(null);
 
+  // Cached, properly disposed optical projection ShaderMaterials
+  const materials = useMemo(() => {
+    return {
+      saotDefCurtain: createOpticalCurtainMaterial('#3b82f6', 0.44, 2.2, 0.5, false),
+      saotAttCurtain: createOpticalCurtainMaterial('#ff2e4c', 0.44, 2.2, 0.5, false),
+      saotDefFootprint: createGroundFootprintMaterial('#3b82f6', 0.48),
+      saotAttFootprint: createGroundFootprintMaterial('#ff2e4c', 0.48),
+      saotMarginOffside: createMarginStripMaterial('#ff2e4c', 0.22, 3.5),
+      saotMarginOnside: createMarginStripMaterial('#10b981', 0.2, 3.5),
+      manualMarginOffside: createMarginStripMaterial('#ff2e4c', 0.2, 3.8),
+      manualMarginOnside: createMarginStripMaterial('#10b981', 0.18, 3.8),
+      toleranceFootprint: createGroundFootprintMaterial('#00e5ff', 0.34),
+      gtDefCurtain: createOpticalCurtainMaterial('#10b981', 0.4, 2.1, 0.5, true),
+      gtAttCurtain: createOpticalCurtainMaterial('#fbbf24', 0.4, 2.1, 0.5, true),
+      gtMarginOffside: createMarginStripMaterial('#fbbf24', 0.22, 3.2),
+      gtMarginOnside: createMarginStripMaterial('#10b981', 0.2, 3.2),
+      gtSpatialGlow: createDiscGlowMaterial('#10b981', 0.36),
+      boundaryCyanCurtain: createOpticalCurtainMaterial('#00e5ff', 0.3, 1.1, 0.25, false),
+      boundaryCyanFootprint: createGroundFootprintMaterial('#00e5ff', 0.42),
+      boundaryAmberFootprint: createGroundFootprintMaterial('#f59e0b', 0.44),
+      boundaryGoalCurtain: createOpticalCurtainMaterial('#00e5ff', 0.34, PITCH.GOAL_HEIGHT, 0.4, false),
+      pinGlow: createDiscGlowMaterial('#f59e0b', 0.34),
+      hoverLineDef: createGroundFootprintMaterial('#3b82f6', 0.52),
+      hoverLineAtt: createGroundFootprintMaterial('#ff2e4c', 0.52),
+      hoverDiscDef: createDiscGlowMaterial('#3b82f6', 0.32),
+      hoverDiscAtt: createDiscGlowMaterial('#ff2e4c', 0.32),
+      hoverDiscPin: createDiscGlowMaterial('#f59e0b', 0.36),
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      Object.values(materials).forEach((m) => m.dispose());
+    };
+  }, [materials]);
+
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
-    const s = 1 + Math.sin(t * 4.5) * 0.14;
+    materials.saotDefCurtain.uniforms.uTime.value = t;
+    materials.saotAttCurtain.uniforms.uTime.value = t;
+    materials.gtDefCurtain.uniforms.uTime.value = t;
+    materials.gtAttCurtain.uniforms.uTime.value = t;
+    materials.boundaryCyanCurtain.uniforms.uTime.value = t;
+    materials.boundaryGoalCurtain.uniforms.uTime.value = t;
+
+    const s = 1 + Math.sin(t * 4.5) * 0.12;
     if (pulseGroupRef.current) {
       for (let i = 0; i < pulseGroupRef.current.children.length; i++) {
         const marker = pulseGroupRef.current.children[i];
@@ -328,11 +726,11 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
       }
     }
     if (hoverRingRef.current) {
-      const hs = 1 + Math.sin(t * 6.0) * 0.1;
+      const hs = 1 + Math.sin(t * 6.0) * 0.08;
       hoverRingRef.current.scale.set(hs, hs, 1);
     }
     if (gtRingRef.current) {
-      const gs = 1 + Math.sin(t * 3.6) * 0.12;
+      const gs = 1 + Math.sin(t * 3.6) * 0.1;
       gtRingRef.current.scale.set(gs, gs, 1);
     }
   });
@@ -371,6 +769,13 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
           ? '#f59e0b'
           : '#00e5ff';
 
+  const hoverDiscMat =
+    activeTool === 'offside_defender'
+      ? materials.hoverDiscDef
+      : activeTool === 'offside_attacker'
+        ? materials.hoverDiscAtt
+        : materials.hoverDiscPin;
+
   const lineType = incident.lineOverlayType;
 
   return (
@@ -398,58 +803,45 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
         <group>
           <mesh position={[manualMarginMidX, 0.01, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
             <planeGeometry args={[Math.max(0.02, manualMarginWidth), PITCH.WIDTH]} />
-            <meshBasicMaterial
-              color={isManualOffside ? '#ff2e4c' : '#10b981'}
-              transparent
-              opacity={0.22}
-              depthWrite={false}
+            <primitive
+              object={isManualOffside ? materials.manualMarginOffside : materials.manualMarginOnside}
+              attach="material"
             />
           </mesh>
-          {/* 5cm Tolerance Band Immediately Forward of Defender Line */}
+          {/* 5cm Tolerance Optical Band Immediately Forward of Defender Line */}
           <mesh position={[defX + 0.025, 0.013, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
-            <planeGeometry args={[0.05, PITCH.WIDTH]} />
-            <meshBasicMaterial
-              color="#00e5ff"
-              transparent
-              opacity={0.32}
-              depthWrite={false}
-            />
+            <planeGeometry args={[0.09, PITCH.WIDTH]} />
+            <primitive object={materials.toleranceFootprint} attach="material" />
           </mesh>
         </group>
       )}
 
-      {/* SAOT 3D Vertical Glass Curtain Walls */}
+      {/* SAOT 3D Volumetric Optical Projection Curtain Walls */}
       {saotTruth && (
         <group name="saot_curtain_walls">
           {/* Defender SAOT Curtain (Blue) */}
           <group position={[saotTruth.defenderLineX, 0, 0]}>
             <mesh position={[0, 1.1, 0]} rotation={[0, Math.PI * 0.5, 0]}>
               <planeGeometry args={[PITCH.WIDTH, 2.2]} />
-              <meshBasicMaterial
-                color="#3b82f6"
-                transparent
-                opacity={0.14}
-                side={THREE.DoubleSide}
-                depthWrite={false}
-              />
+              <primitive object={materials.saotDefCurtain} attach="material" />
             </mesh>
-            <mesh position={[0, 0.018, 0]}>
-              <boxGeometry args={[0.028, 0.008, PITCH.WIDTH]} />
+            <mesh position={[0, 0.012, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
+              <planeGeometry args={[0.36, PITCH.WIDTH]} />
+              <primitive object={materials.saotDefFootprint} attach="material" />
+            </mesh>
+            <mesh position={[0, 0.017, 0]}>
+              <boxGeometry args={[0.02, 0.006, PITCH.WIDTH]} />
               <meshStandardMaterial
-                color="#3b82f6"
+                color="#dbeafe"
                 emissive="#3b82f6"
-                emissiveIntensity={2.0}
+                emissiveIntensity={1.55}
                 toneMapped={false}
               />
             </mesh>
-            <mesh position={[0, 2.2, 0]}>
-              <boxGeometry args={[0.022, 0.012, PITCH.WIDTH]} />
-              <meshStandardMaterial
-                color="#60a5fa"
-                emissive="#3b82f6"
-                emissiveIntensity={1.8}
-                toneMapped={false}
-              />
+            {/* Ultra-fine feathered top optical rail */}
+            <mesh position={[0, 2.18, 0]}>
+              <boxGeometry args={[0.01, 0.005, PITCH.WIDTH]} />
+              <meshBasicMaterial color="#93c5fd" transparent opacity={0.35} depthWrite={false} />
             </mesh>
           </group>
 
@@ -457,35 +849,28 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
           <group position={[saotTruth.attackerLineX, 0, 0]}>
             <mesh position={[0, 1.1, 0]} rotation={[0, Math.PI * 0.5, 0]}>
               <planeGeometry args={[PITCH.WIDTH, 2.2]} />
-              <meshBasicMaterial
-                color="#ff2e4c"
-                transparent
-                opacity={0.14}
-                side={THREE.DoubleSide}
-                depthWrite={false}
-              />
+              <primitive object={materials.saotAttCurtain} attach="material" />
             </mesh>
-            <mesh position={[0, 0.018, 0]}>
-              <boxGeometry args={[0.028, 0.008, PITCH.WIDTH]} />
+            <mesh position={[0, 0.012, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
+              <planeGeometry args={[0.36, PITCH.WIDTH]} />
+              <primitive object={materials.saotAttFootprint} attach="material" />
+            </mesh>
+            <mesh position={[0, 0.017, 0]}>
+              <boxGeometry args={[0.02, 0.006, PITCH.WIDTH]} />
               <meshStandardMaterial
-                color="#ff2e4c"
+                color="#ffe4e6"
                 emissive="#ff2e4c"
-                emissiveIntensity={2.0}
+                emissiveIntensity={1.55}
                 toneMapped={false}
               />
             </mesh>
-            <mesh position={[0, 2.2, 0]}>
-              <boxGeometry args={[0.022, 0.012, PITCH.WIDTH]} />
-              <meshStandardMaterial
-                color="#fb7185"
-                emissive="#ff2e4c"
-                emissiveIntensity={1.8}
-                toneMapped={false}
-              />
+            <mesh position={[0, 2.18, 0]}>
+              <boxGeometry args={[0.01, 0.005, PITCH.WIDTH]} />
+              <meshBasicMaterial color="#fda4af" transparent opacity={0.35} depthWrite={false} />
             </mesh>
           </group>
 
-      {/* SAOT Ground Margin Fill */}
+          {/* SAOT Hatched Ground Margin Fill */}
           <mesh
             position={[(saotTruth.defenderLineX + saotTruth.attackerLineX) * 0.5, 0.011, 0]}
             rotation={[-Math.PI * 0.5, 0, 0]}
@@ -496,11 +881,9 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
                 PITCH.WIDTH,
               ]}
             />
-            <meshBasicMaterial
-              color={saotTruth.isOffside ? '#ff2e4c' : '#10b981'}
-              transparent
-              opacity={0.18}
-              depthWrite={false}
+            <primitive
+              object={saotTruth.isOffside ? materials.saotMarginOffside : materials.saotMarginOnside}
+              attach="material"
             />
           </mesh>
         </group>
@@ -513,33 +896,22 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
           <group position={[officialOffsideTruth.defenderLineX, 0, 0]}>
             <mesh position={[0, 1.05, 0]} rotation={[0, Math.PI * 0.5, 0]}>
               <planeGeometry args={[PITCH.WIDTH, 2.1]} />
-              <meshBasicMaterial
-                color="#10b981"
-                transparent
-                opacity={0.11}
-                side={THREE.DoubleSide}
-                depthWrite={false}
-              />
+              <primitive object={materials.gtDefCurtain} attach="material" />
             </mesh>
             {dashedZOffsets.map((z) => (
               <mesh key={`gt_def_${z}`} position={[0, 0.022, z]}>
-                <boxGeometry args={[0.042, 0.01, 0.92]} />
+                <boxGeometry args={[0.032, 0.007, 0.92]} />
                 <meshStandardMaterial
-                  color="#34d399"
+                  color="#d1fae5"
                   emissive="#10b981"
-                  emissiveIntensity={2.35}
+                  emissiveIntensity={1.62}
                   toneMapped={false}
                 />
               </mesh>
             ))}
-            <mesh position={[0, 2.1, 0]}>
-              <boxGeometry args={[0.026, 0.014, PITCH.WIDTH]} />
-              <meshStandardMaterial
-                color="#34d399"
-                emissive="#10b981"
-                emissiveIntensity={2.0}
-                toneMapped={false}
-              />
+            <mesh position={[0, 2.08, 0]}>
+              <boxGeometry args={[0.012, 0.006, PITCH.WIDTH]} />
+              <meshBasicMaterial color="#6ee7b7" transparent opacity={0.4} depthWrite={false} />
             </mesh>
           </group>
 
@@ -547,37 +919,26 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
           <group position={[officialOffsideTruth.attackerLineX, 0, 0]}>
             <mesh position={[0, 1.05, 0]} rotation={[0, Math.PI * 0.5, 0]}>
               <planeGeometry args={[PITCH.WIDTH, 2.1]} />
-              <meshBasicMaterial
-                color="#fbbf24"
-                transparent
-                opacity={0.11}
-                side={THREE.DoubleSide}
-                depthWrite={false}
-              />
+              <primitive object={materials.gtAttCurtain} attach="material" />
             </mesh>
             {dashedZOffsets.map((z) => (
               <mesh key={`gt_att_${z}`} position={[0, 0.022, z]}>
-                <boxGeometry args={[0.042, 0.01, 0.92]} />
+                <boxGeometry args={[0.032, 0.007, 0.92]} />
                 <meshStandardMaterial
-                  color="#fde047"
+                  color="#fef9c3"
                   emissive="#f59e0b"
-                  emissiveIntensity={2.35}
+                  emissiveIntensity={1.62}
                   toneMapped={false}
                 />
               </mesh>
             ))}
-            <mesh position={[0, 2.1, 0]}>
-              <boxGeometry args={[0.026, 0.014, PITCH.WIDTH]} />
-              <meshStandardMaterial
-                color="#fde047"
-                emissive="#f59e0b"
-                emissiveIntensity={2.0}
-                toneMapped={false}
-              />
+            <mesh position={[0, 2.08, 0]}>
+              <boxGeometry args={[0.012, 0.006, PITCH.WIDTH]} />
+              <meshBasicMaterial color="#fde68a" transparent opacity={0.4} depthWrite={false} />
             </mesh>
           </group>
 
-          {/* Official Margin Ground Strip */}
+          {/* Official Margin Hatched Ground Strip */}
           <mesh
             position={[
               (officialOffsideTruth.defenderLineX + officialOffsideTruth.attackerLineX) * 0.5,
@@ -597,11 +958,9 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
                 PITCH.WIDTH,
               ]}
             />
-            <meshBasicMaterial
-              color={officialOffsideTruth.isOffside ? '#fbbf24' : '#10b981'}
-              transparent
-              opacity={0.22}
-              depthWrite={false}
+            <primitive
+              object={officialOffsideTruth.isOffside ? materials.gtMarginOffside : materials.gtMarginOnside}
+              attach="material"
             />
           </mesh>
         </group>
@@ -611,11 +970,20 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
       {officialSpatialTruth?.focusPoint && (
         <group name="official_ground_truth_spatial" position={officialSpatialTruth.focusPoint}>
           <mesh>
-            <sphereGeometry args={[0.072, 16, 16]} />
+            <sphereGeometry args={[0.048, 16, 16]} />
             <meshStandardMaterial
               color="#ecfdf5"
               emissive="#10b981"
-              emissiveIntensity={2.5}
+              emissiveIntensity={1.7}
+              toneMapped={false}
+            />
+          </mesh>
+          <mesh rotation={[Math.PI * 0.5, 0, 0]}>
+            <torusGeometry args={[0.095, 0.005, 10, 32]} />
+            <meshStandardMaterial
+              color="#34d399"
+              emissive="#10b981"
+              emissiveIntensity={1.48}
               toneMapped={false}
             />
           </mesh>
@@ -628,8 +996,8 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
           >
             <cylinderGeometry
               args={[
-                0.014,
-                0.014,
+                0.009,
+                0.009,
                 Math.max(0.35, 1.35 - officialSpatialTruth.focusPoint[1]),
                 10,
               ]}
@@ -637,20 +1005,27 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
             <meshStandardMaterial
               color="#34d399"
               emissive="#10b981"
-              emissiveIntensity={2.1}
+              emissiveIntensity={1.48}
               toneMapped={false}
             />
+          </mesh>
+          <mesh
+            position={[0, -officialSpatialTruth.focusPoint[1] + 0.017, 0]}
+            rotation={[-Math.PI * 0.5, 0, 0]}
+          >
+            <planeGeometry args={[0.92, 0.92]} />
+            <primitive object={materials.gtSpatialGlow} attach="material" />
           </mesh>
           <mesh
             ref={gtRingRef}
             position={[0, -officialSpatialTruth.focusPoint[1] + 0.024, 0]}
             rotation={[-Math.PI * 0.5, 0, 0]}
           >
-            <ringGeometry args={[0.24, 0.34, 36]} />
+            <ringGeometry args={[0.24, 0.285, 40]} />
             <meshStandardMaterial
               color="#10b981"
               emissive="#10b981"
-              emissiveIntensity={2.2}
+              emissiveIntensity={1.58}
               side={THREE.DoubleSide}
               depthWrite={false}
               toneMapped={false}
@@ -660,16 +1035,26 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
             position={[0, -officialSpatialTruth.focusPoint[1] + 0.022, 0]}
             rotation={[-Math.PI * 0.5, 0, 0]}
           >
-            <ringGeometry args={[0.42, 0.47, 36]} />
+            <ringGeometry args={[0.41, 0.435, 40]} />
             <meshStandardMaterial
               color="#fbbf24"
               emissive="#f59e0b"
-              emissiveIntensity={1.9}
+              emissiveIntensity={1.46}
               side={THREE.DoubleSide}
               depthWrite={false}
               toneMapped={false}
             />
           </mesh>
+          <group position={[0, -officialSpatialTruth.focusPoint[1], 0]}>
+            <CardinalReticleTicks
+              innerRadius={0.295}
+              length={0.11}
+              thickness={0.012}
+              color="#10b981"
+              emissiveIntensity={1.46}
+              y={0.024}
+            />
+          </group>
         </group>
       )}
 
@@ -678,47 +1063,48 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
         <group name="boundary_line_lasers">
           {lineType === '18_yard' && (
             <>
-              {/* 18-Yard Box Center Line (x = 36.0) & Outer Boundary Edge (x = 35.94) */}
+              <mesh position={[PITCH.RIGHT_BOX_LINE_X, 0.012, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
+                <planeGeometry args={[0.24, PITCH.RIGHT_BOX_HALF_Z * 2 + 8]} />
+                <primitive object={materials.boundaryCyanFootprint} attach="material" />
+              </mesh>
               <mesh position={[PITCH.RIGHT_BOX_LINE_X, 0.015, 0]}>
-                <boxGeometry args={[0.02, 0.008, PITCH.RIGHT_BOX_HALF_Z * 2 + 8]} />
+                <boxGeometry args={[0.015, 0.006, PITCH.RIGHT_BOX_HALF_Z * 2 + 8]} />
                 <meshStandardMaterial
-                  color="#00e5ff"
+                  color="#e0f2fe"
                   emissive="#00e5ff"
-                  emissiveIntensity={1.9}
+                  emissiveIntensity={1.45}
                   toneMapped={false}
                 />
+              </mesh>
+              <mesh position={[PITCH.RIGHT_BOX_LINE_X - 0.06, 0.013, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
+                <planeGeometry args={[0.26, PITCH.RIGHT_BOX_HALF_Z * 2 + 10]} />
+                <primitive object={materials.boundaryAmberFootprint} attach="material" />
               </mesh>
               <mesh position={[PITCH.RIGHT_BOX_LINE_X - 0.06, 0.017, 0]}>
-                <boxGeometry args={[0.024, 0.01, PITCH.RIGHT_BOX_HALF_Z * 2 + 10]} />
+                <boxGeometry args={[0.018, 0.007, PITCH.RIGHT_BOX_HALF_Z * 2 + 10]} />
                 <meshStandardMaterial
-                  color="#f59e0b"
+                  color="#fef3c7"
                   emissive="#f59e0b"
-                  emissiveIntensity={2.2}
+                  emissiveIntensity={1.58}
                   toneMapped={false}
                 />
               </mesh>
-              {/* Vertical Plane Projection at Outer 18-Yard Edge (x = 35.94) */}
+              {/* Feathered Optical Vertical Plane at Outer 18-Yard Edge */}
               <mesh
                 position={[PITCH.RIGHT_BOX_LINE_X - 0.06, 0.55, 0]}
                 rotation={[0, Math.PI * 0.5, 0]}
               >
                 <planeGeometry args={[PITCH.RIGHT_BOX_HALF_Z * 2 + 6, 1.1]} />
-                <meshBasicMaterial
-                  color="#00e5ff"
-                  transparent
-                  opacity={0.12}
-                  side={THREE.DoubleSide}
-                  depthWrite={false}
-                />
+                <primitive object={materials.boundaryCyanCurtain} attach="material" />
               </mesh>
               {/* Side Penalty Box Boundary Extensions (z = ±20.16) */}
               {([-PITCH.RIGHT_BOX_HALF_Z, PITCH.RIGHT_BOX_HALF_Z] as const).map((bz) => (
                 <mesh key={`box_z_${bz}`} position={[44.25, 0.016, bz]}>
-                  <boxGeometry args={[16.5, 0.008, 0.024]} />
+                  <boxGeometry args={[16.5, 0.006, 0.018]} />
                   <meshStandardMaterial
                     color="#00e5ff"
                     emissive="#00e5ff"
-                    emissiveIntensity={1.8}
+                    emissiveIntensity={1.42}
                     toneMapped={false}
                   />
                 </mesh>
@@ -728,13 +1114,16 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
 
           {lineType === 'goal_line' && (
             <>
-              {/* Exact Outer Goal Line Plane at x = +52.50 */}
+              <mesh position={[PITCH.RIGHT_GOAL_LINE_X, 0.013, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
+                <planeGeometry args={[0.28, PITCH.GOAL_HALF_WIDTH * 2 + 4]} />
+                <primitive object={materials.boundaryCyanFootprint} attach="material" />
+              </mesh>
               <mesh position={[PITCH.RIGHT_GOAL_LINE_X, 0.018, 0]}>
-                <boxGeometry args={[0.022, 0.012, PITCH.GOAL_HALF_WIDTH * 2 + 4]} />
+                <boxGeometry args={[0.018, 0.007, PITCH.GOAL_HALF_WIDTH * 2 + 4]} />
                 <meshStandardMaterial
-                  color="#00e5ff"
+                  color="#e0f2fe"
                   emissive="#00e5ff"
-                  emissiveIntensity={2.3}
+                  emissiveIntensity={1.6}
                   toneMapped={false}
                 />
               </mesh>
@@ -743,20 +1132,14 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
                 rotation={[0, Math.PI * 0.5, 0]}
               >
                 <planeGeometry args={[PITCH.GOAL_HALF_WIDTH * 2 + 1.5, PITCH.GOAL_HEIGHT]} />
-                <meshBasicMaterial
-                  color="#00e5ff"
-                  transparent
-                  opacity={0.14}
-                  side={THREE.DoubleSide}
-                  depthWrite={false}
-                />
+                <primitive object={materials.boundaryGoalCurtain} attach="material" />
               </mesh>
               <mesh position={[PITCH.RIGHT_GOAL_LINE_X, PITCH.GOAL_HEIGHT + 0.02, 0]}>
-                <boxGeometry args={[0.02, 0.01, PITCH.GOAL_HALF_WIDTH * 2 + 1.5]} />
+                <boxGeometry args={[0.012, 0.006, PITCH.GOAL_HALF_WIDTH * 2 + 1.5]} />
                 <meshStandardMaterial
-                  color="#f59e0b"
+                  color="#fde68a"
                   emissive="#f59e0b"
-                  emissiveIntensity={2.0}
+                  emissiveIntensity={1.44}
                   toneMapped={false}
                 />
               </mesh>
@@ -765,12 +1148,23 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
 
           {(lineType === 'byline' || lineType === 'offside_plane' || !lineType) && (
             <>
+              <mesh
+                position={[
+                  lineType === 'byline' ? PITCH.RIGHT_GOAL_LINE_X : incident.focusCenter[0],
+                  0.013,
+                  0,
+                ]}
+                rotation={[-Math.PI * 0.5, 0, 0]}
+              >
+                <planeGeometry args={[0.28, PITCH.WIDTH]} />
+                <primitive object={materials.boundaryCyanFootprint} attach="material" />
+              </mesh>
               <mesh position={[lineType === 'byline' ? PITCH.RIGHT_GOAL_LINE_X : incident.focusCenter[0], 0.018, 0]}>
-                <boxGeometry args={[0.024, 0.01, PITCH.WIDTH]} />
+                <boxGeometry args={[0.018, 0.007, PITCH.WIDTH]} />
                 <meshStandardMaterial
-                  color="#00e5ff"
+                  color="#e0f2fe"
                   emissive="#00e5ff"
-                  emissiveIntensity={2.1}
+                  emissiveIntensity={1.55}
                   toneMapped={false}
                 />
               </mesh>
@@ -783,13 +1177,7 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
                 rotation={[0, Math.PI * 0.5, 0]}
               >
                 <planeGeometry args={[PITCH.WIDTH, 1.1]} />
-                <meshBasicMaterial
-                  color="#00e5ff"
-                  transparent
-                  opacity={0.11}
-                  side={THREE.DoubleSide}
-                  depthWrite={false}
-                />
+                <primitive object={materials.boundaryCyanCurtain} attach="material" />
               </mesh>
             </>
           )}
@@ -804,95 +1192,154 @@ export const VarToolsOverlay3D: React.FC<VarToolsOverlay3DProps> = ({
         {calibration.pinnedContacts.map((pin, idx) => (
           <group key={`pin_${idx}_${pin.frame}`} position={pin.pos}>
             <mesh>
-              <sphereGeometry args={[0.055, 14, 14]} />
+              <sphereGeometry args={[0.036, 16, 16]} />
               <meshStandardMaterial
                 color="#fffbeb"
                 emissive="#f59e0b"
-                emissiveIntensity={2.2}
+                emissiveIntensity={1.62}
+                toneMapped={false}
+              />
+            </mesh>
+            <mesh rotation={[Math.PI * 0.5, 0, 0]}>
+              <torusGeometry args={[0.072, 0.0042, 10, 28]} />
+              <meshStandardMaterial
+                color="#fbbf24"
+                emissive="#f59e0b"
+                emissiveIntensity={1.45}
                 toneMapped={false}
               />
             </mesh>
             <mesh position={[0, 0.25, 0]}>
-              <cylinderGeometry args={[0.01, 0.01, 0.5, 8]} />
+              <cylinderGeometry args={[0.007, 0.007, 0.5, 8]} />
               <meshStandardMaterial
                 color="#f59e0b"
                 emissive="#f59e0b"
-                emissiveIntensity={1.9}
+                emissiveIntensity={1.44}
                 toneMapped={false}
               />
             </mesh>
             <mesh
-              name="pin_ring"
-              position={[0, -pin.pos[1] + 0.016, 0]}
+              position={[0, -pin.pos[1] + 0.014, 0]}
               rotation={[-Math.PI * 0.5, 0, 0]}
             >
-              <ringGeometry args={[0.16, 0.23, 28]} />
+              <planeGeometry args={[0.56, 0.56]} />
+              <primitive object={materials.pinGlow} attach="material" />
+            </mesh>
+            <mesh
+              name="pin_ring"
+              position={[0, -pin.pos[1] + 0.018, 0]}
+              rotation={[-Math.PI * 0.5, 0, 0]}
+            >
+              <ringGeometry args={[0.15, 0.195, 36]} />
               <meshStandardMaterial
                 color="#f59e0b"
                 emissive="#f59e0b"
-                emissiveIntensity={1.9}
+                emissiveIntensity={1.5}
                 side={THREE.DoubleSide}
                 depthWrite={false}
                 toneMapped={false}
               />
             </mesh>
+            <group position={[0, -pin.pos[1], 0]}>
+              <CardinalReticleTicks
+                innerRadius={0.2}
+                length={0.08}
+                thickness={0.01}
+                color="#f59e0b"
+                emissiveIntensity={1.42}
+                y={0.019}
+              />
+            </group>
           </group>
         ))}
       </group>
 
-      {/* Live Hover Calibration Reticle */}
+      {/* Live Hover Calibration Optical Reticle */}
       {activeTool !== 'inspect' && hoverWorldPos && (
         <group position={[hoverWorldPos[0], 0, hoverWorldPos[2]]}>
           {/* Vertical Drop Preview */}
           <mesh position={[0, Math.max(0.02, hoverWorldPos[1]) * 0.5 + 0.015, 0]}>
             <cylinderGeometry
-              args={[0.009, 0.009, Math.max(0.03, hoverWorldPos[1]), 8]}
+              args={[0.006, 0.006, Math.max(0.03, hoverWorldPos[1]), 8]}
             />
             <meshStandardMaterial
               color={hoverColor}
               emissive={hoverColor}
-              emissiveIntensity={2.0}
+              emissiveIntensity={1.52}
               toneMapped={false}
             />
           </mesh>
           {hoverWorldPos[1] > 0.02 && (
-            <mesh position={[0, hoverWorldPos[1], 0]}>
-              <sphereGeometry args={[0.032, 12, 12]} />
-              <meshStandardMaterial
-                color="#ffffff"
-                emissive={hoverColor}
-                emissiveIntensity={2.2}
-                toneMapped={false}
-              />
-            </mesh>
+            <group position={[0, hoverWorldPos[1], 0]}>
+              <mesh>
+                <sphereGeometry args={[0.022, 14, 14]} />
+                <meshStandardMaterial
+                  color="#ffffff"
+                  emissive={hoverColor}
+                  emissiveIntensity={1.65}
+                  toneMapped={false}
+                />
+              </mesh>
+              <mesh rotation={[0, Math.PI * 0.5, 0]}>
+                <torusGeometry args={[0.056, 0.0038, 10, 28]} />
+                <meshStandardMaterial
+                  color={hoverColor}
+                  emissive={hoverColor}
+                  emissiveIntensity={1.42}
+                  toneMapped={false}
+                />
+              </mesh>
+            </group>
           )}
-          {/* Ground Crosshair Ring */}
+          {/* Feathered Ground Optical Footprint Disc */}
+          <mesh position={[0, 0.015, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
+            <planeGeometry args={[0.48, 0.48]} />
+            <primitive object={hoverDiscMat} attach="material" />
+          </mesh>
+          {/* Ground Crosshair Caliper Ring */}
           <mesh
             ref={hoverRingRef}
             position={[0, 0.019, 0]}
             rotation={[-Math.PI * 0.5, 0, 0]}
           >
-            <ringGeometry args={[0.14, 0.19, 32]} />
+            <ringGeometry args={[0.135, 0.165, 36]} />
             <meshStandardMaterial
               color={hoverColor}
               emissive={hoverColor}
-              emissiveIntensity={1.9}
+              emissiveIntensity={1.5}
               side={THREE.DoubleSide}
               depthWrite={false}
               toneMapped={false}
             />
           </mesh>
-          {/* Preview Dashed/Thin Line Along X for Offside Tools */}
+          <CardinalReticleTicks
+            innerRadius={0.172}
+            length={0.085}
+            thickness={0.009}
+            color={hoverColor}
+            emissiveIntensity={1.42}
+            y={0.02}
+          />
+          {/* Preview Feathered Laser Line Along Pitch Width for Offside Tools */}
           {(activeTool === 'offside_defender' || activeTool === 'offside_attacker') && (
-            <mesh position={[0, 0.014, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
-              <planeGeometry args={[0.024, PITCH.WIDTH]} />
-              <meshBasicMaterial
-                color={hoverColor}
-                transparent
-                opacity={0.45}
-                depthWrite={false}
-              />
-            </mesh>
+            <>
+              <mesh position={[0, 0.013, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
+                <planeGeometry args={[0.22, PITCH.WIDTH]} />
+                <primitive
+                  object={activeTool === 'offside_defender' ? materials.hoverLineDef : materials.hoverLineAtt}
+                  attach="material"
+                />
+              </mesh>
+              <mesh position={[0, 0.016, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
+                <planeGeometry args={[0.016, PITCH.WIDTH]} />
+                <meshStandardMaterial
+                  color="#f8fafc"
+                  emissive={hoverColor}
+                  emissiveIntensity={1.48}
+                  toneMapped={false}
+                />
+              </mesh>
+            </>
           )}
         </group>
       )}

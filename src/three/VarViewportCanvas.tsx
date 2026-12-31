@@ -28,7 +28,7 @@ import {
   ViewMode,
   ViewportZoomState,
 } from '../types/ui';
-import { CameraId, CameraPreset, PITCH, VarIncident } from '../types/var';
+import { ActiveVarTool, CameraId, CameraPreset, PITCH, VarIncident } from '../types/var';
 import { BallMesh } from './BallMesh';
 import { BroadcastEnvironment } from './BroadcastEnvironment';
 import { PlayerRig } from './PlayerRig';
@@ -38,7 +38,7 @@ import { VarToolsOverlay3D } from './VarToolsOverlay3D';
 
 const PITCH_PLANE = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const CHROMATIC_ABERRATION_OFFSET = new THREE.Vector2(0.00045, 0.0003);
-const CAMERA_CUT_DURATION_SEC = 0.18;
+const CAMERA_CUT_DURATION_SEC = 0.34;
 const CANVAS_DPR: [number, number] = [1, 1.5];
 const CANVAS_CAMERA_OPTS = { fov: 38, near: 0.1, far: 450, position: [0, 18, 42] as [number, number, number] };
 const CANVAS_GL_OPTS = {
@@ -70,23 +70,50 @@ function computeCameraPresetPose(
   incident: VarIncident,
   timeSec: number,
   outPos: THREE.Vector3,
-  outTarget: THREE.Vector3
+  outTarget: THREE.Vector3,
+  allowMicroDrift = false,
+  liveClockSec = 0
 ): number {
   const ball = evaluateBallState(incident.ballKeyframes, timeSec);
   const follow = preset.followBall ?? 0;
 
-  const tx = preset.targetPos[0] + (ball.pos[0] - preset.targetPos[0]) * follow;
-  const ty = preset.targetPos[1] + (Math.max(0.35, ball.pos[1]) - preset.targetPos[1]) * follow;
-  const tz = preset.targetPos[2] + (ball.pos[2] - preset.targetPos[2]) * follow;
+  let tx = preset.targetPos[0] + (ball.pos[0] - preset.targetPos[0]) * follow;
+  let ty = preset.targetPos[1] + (Math.max(0.35, ball.pos[1]) - preset.targetPos[1]) * follow;
+  let tz = preset.targetPos[2] + (ball.pos[2] - preset.targetPos[2]) * follow;
 
-  const sway = preset.handheldSway ?? 0;
-  const sx = sway > 0 ? Math.sin(timeSec * 1.85) * sway : 0;
-  const sy = sway > 0 ? Math.cos(timeSec * 1.35) * sway * 0.6 : 0;
-  const sz = sway > 0 ? Math.sin(timeSec * 2.3 + 1.1) * sway * 0.8 : 0;
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  let fovBreath = 0;
+
+  if (allowMicroDrift) {
+    // Existing preset handheld sway (strictly gated to live playback)
+    const sway = preset.handheldSway ?? 0;
+    if (sway > 0) {
+      sx += Math.sin(timeSec * 1.85) * sway;
+      sy += Math.cos(timeSec * 1.35) * sway * 0.6;
+      sz += Math.sin(timeSec * 2.3 + 1.1) * sway * 0.8;
+    }
+
+    // Ultra-subtle broadcast telephoto fluid-head micro-drift / breathing
+    const teleFactor = Math.max(0.35, Math.min(1.0, preset.fov / 42));
+    const amp = 0.018 * teleFactor;
+    sx += Math.sin(liveClockSec * 0.83) * amp + Math.sin(liveClockSec * 1.91 + 0.7) * amp * 0.35;
+    sy += Math.cos(liveClockSec * 0.67 + 1.2) * amp * 0.72;
+    sz += Math.sin(liveClockSec * 0.54 + 2.1) * amp * 0.5;
+
+    const targetDrift = 0.022 * teleFactor;
+    tx += Math.sin(liveClockSec * 0.61 + 0.4) * targetDrift;
+    ty += Math.cos(liveClockSec * 0.49 + 1.7) * targetDrift * 0.45;
+    tz += Math.sin(liveClockSec * 0.73 + 2.8) * targetDrift * 0.6;
+
+    // Imperceptible breathing on lens focal length (strictly zero when paused/inspecting)
+    fovBreath = Math.sin(liveClockSec * 0.52) * 0.09 * teleFactor;
+  }
 
   outPos.set(preset.basePos[0] + sx, preset.basePos[1] + sy, preset.basePos[2] + sz);
   outTarget.set(tx, ty, tz);
-  return preset.fov;
+  return preset.fov + fovBreath;
 }
 
 function applyZoomViewOffset(
@@ -115,6 +142,8 @@ interface BroadcastCameraAndRendererProps {
   quadCameraIds: [CameraId, CameraId, CameraId, CameraId];
   playbackRef: React.MutableRefObject<PlaybackRefState>;
   zoomState: ViewportZoomState;
+  activeTool: ActiveVarTool;
+  isPointerDownRef: React.MutableRefObject<boolean>;
   freeOrbit: boolean;
   smoothCameraCut: boolean;
   postProcessingActive: boolean;
@@ -129,6 +158,8 @@ const BroadcastCameraAndRenderer: React.FC<BroadcastCameraAndRendererProps> = ({
   quadCameraIds,
   playbackRef,
   zoomState,
+  activeTool,
+  isPointerDownRef,
   freeOrbit,
   smoothCameraCut,
   postProcessingActive,
@@ -148,6 +179,7 @@ const BroadcastCameraAndRenderer: React.FC<BroadcastCameraAndRendererProps> = ({
   const fromTargetRef = useRef(new THREE.Vector3());
   const fromFovRef = useRef(38);
   const currTargetRef = useRef(new THREE.Vector3(...incident.focusCenter));
+  const liveClockRef = useRef(0);
 
   // Pre-allocated scratch buffers for Single & Multi-View (zero allocations in useFrame)
   const destPosScratch = useMemo(() => new THREE.Vector3(), []);
@@ -187,9 +219,18 @@ const BroadcastCameraAndRenderer: React.FC<BroadcastCameraAndRendererProps> = ({
   }, [viewMode, freeOrbit, camera]);
 
   useFrame((_, delta) => {
+    const dt = Math.min(0.05, Math.max(0.001, delta));
     const w = Math.max(1, Math.floor(size.width));
     const h = Math.max(1, Math.floor(size.height));
     const timeSec = playbackRef.current.timeSec;
+    const isPlaying = playbackRef.current.isPlaying;
+    const allowMicroDrift =
+      isPlaying && activeTool === 'inspect' && !freeOrbit && !isPointerDownRef.current;
+
+    if (allowMicroDrift) {
+      liveClockRef.current += dt;
+    }
+
     const persp = camera as THREE.PerspectiveCamera;
 
     // Reset Single camera cut state cleanly when returning from multi-view
@@ -218,7 +259,9 @@ const BroadcastCameraAndRenderer: React.FC<BroadcastCameraAndRendererProps> = ({
             incident,
             timeSec,
             destPosScratch,
-            destTargetScratch
+            destTargetScratch,
+            false,
+            liveClockRef.current
           );
           persp.position.copy(destPosScratch);
           persp.fov = destFov;
@@ -290,14 +333,16 @@ const BroadcastCameraAndRenderer: React.FC<BroadcastCameraAndRendererProps> = ({
             incident,
             timeSec,
             destPosScratch,
-            destTargetScratch
+            destTargetScratch,
+            allowMicroDrift && !isCuttingRef.current,
+            liveClockRef.current
           );
 
           if (isCuttingRef.current && smoothCameraCut) {
-            const dt = Math.min(0.05, Math.max(0.001, delta));
             cutElapsedRef.current += dt;
             const rawU = Math.min(1, cutElapsedRef.current / CAMERA_CUT_DURATION_SEC);
-            const ease = 1 - Math.pow(1 - rawU, 3);
+            // Quartic ease-out for crisp broadcast cut snap with silky fluid-head settle
+            const ease = 1 - Math.pow(1 - rawU, 4);
 
             lerpPosScratch.lerpVectors(fromPosRef.current, destPosScratch, ease);
             lerpTargetScratch.lerpVectors(fromTargetRef.current, destTargetScratch, ease);
@@ -310,7 +355,15 @@ const BroadcastCameraAndRenderer: React.FC<BroadcastCameraAndRendererProps> = ({
             if (rawU >= 1) {
               isCuttingRef.current = false;
             }
+          } else if (isPlaying && !isPointerDownRef.current && activeTool === 'inspect') {
+            // Gentle exponential fluid-head damping for live ball follow only
+            const followAlpha = 1 - Math.exp(-dt * 12);
+            currTargetRef.current.lerp(destTargetScratch, followAlpha);
+            persp.position.lerp(destPosScratch, followAlpha);
+            persp.lookAt(currTargetRef.current);
+            persp.fov += (destFov - persp.fov) * followAlpha;
           } else {
+            // Strictly locked frame-exact pose when paused, scrubbing, drawing, or dragging
             persp.position.copy(destPosScratch);
             persp.lookAt(destTargetScratch);
             persp.fov = destFov;
@@ -424,7 +477,9 @@ const BroadcastCameraAndRenderer: React.FC<BroadcastCameraAndRendererProps> = ({
           incident,
           timeSec,
           panePosScratch,
-          paneTargetScratch
+          paneTargetScratch,
+          allowMicroDrift,
+          liveClockRef.current + i * 1.15
         );
         cam.position.copy(panePosScratch);
         cam.lookAt(paneTargetScratch);
@@ -626,6 +681,8 @@ const VarViewportCanvasComponent: React.FC<VarViewportCanvasProps> = ({
     [incident.focusCenter[0], incident.focusCenter[1], incident.focusCenter[2]]
   );
 
+  const isPointerDownRef = useRef<boolean>(false);
+
   const dragStateRef = useRef<{
     isDown: boolean;
     button: number;
@@ -679,6 +736,7 @@ const VarViewportCanvasComponent: React.FC<VarViewportCanvasProps> = ({
     (e: React.PointerEvent<HTMLDivElement>) => {
       const ds = dragStateRef.current;
       ds.isDown = true;
+      isPointerDownRef.current = true;
       ds.button = e.button;
       ds.startX = e.clientX;
       ds.startY = e.clientY;
@@ -753,6 +811,7 @@ const VarViewportCanvasComponent: React.FC<VarViewportCanvasProps> = ({
       const ds = dragStateRef.current;
       const wasClick = ds.isDown && ds.movedDist < 6 && e.button === 0;
       ds.isDown = false;
+      isPointerDownRef.current = false;
       ds.isPanning = false;
 
       if (!wasClick) return;
@@ -835,6 +894,7 @@ const VarViewportCanvasComponent: React.FC<VarViewportCanvasProps> = ({
 
   const handlePointerLeave = useCallback(() => {
     dragStateRef.current.isDown = false;
+    isPointerDownRef.current = false;
     dragStateRef.current.isPanning = false;
     setHoverWorldPos(null);
     onHoverPoint?.(null);
@@ -955,6 +1015,8 @@ const VarViewportCanvasComponent: React.FC<VarViewportCanvasProps> = ({
           quadCameraIds={quadCameraIds}
           playbackRef={playbackRef}
           zoomState={zoomState}
+          activeTool={activeTool}
+          isPointerDownRef={isPointerDownRef}
           freeOrbit={Boolean(freeOrbit)}
           smoothCameraCut={smoothCameraCut}
           postProcessingActive={viewMode === 'single'}

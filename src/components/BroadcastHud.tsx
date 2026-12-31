@@ -451,9 +451,18 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
       ref={containerRef}
       className="absolute inset-0 pointer-events-none select-none overflow-hidden z-10"
     >
+      {/* Subtle always-on broadcast viewport weld vignette + camera safe-frame corner ticks */}
+      <div className="vor-viewport-weld absolute inset-0" aria-hidden="true" />
+      <div className="absolute inset-2 pointer-events-none z-10" aria-hidden="true">
+        <div className="absolute top-0 left-0 w-3 h-3 border-t border-l border-white/20" />
+        <div className="absolute top-0 right-0 w-3 h-3 border-t border-r border-white/20" />
+        <div className="absolute bottom-0 left-0 w-3 h-3 border-b border-l border-white/20" />
+        <div className="absolute bottom-0 right-0 w-3 h-3 border-b border-r border-white/20" />
+      </div>
+
       {/* Subtle broadcast scanlines (Pro VOR or Lens FX) */}
       {(isPro || broadcastOverlay.enabled) && (
-        <div className="vor-scanlines absolute inset-0 opacity-30" />
+        <div className="vor-scanlines absolute inset-0 opacity-25" />
       )}
 
       {/* BROADCAST OPTICAL LENS AUTHENTICITY OVERLAY */}
@@ -522,7 +531,7 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
         <div className="absolute inset-0">
           <div className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-px bg-[#00e5ff]/45 shadow-[0_0_8px_rgba(0,229,255,0.35)]" />
           {isPro && (
-            <div className="absolute left-1/2 top-2.5 -translate-x-1/2 px-2 py-0.5 bg-[#06080d]/92 border border-[#00e5ff]/60 rounded-sm font-mono text-[9px] font-extrabold tracking-widest text-cyan-300 shadow-md">
+            <div className="vor-glass absolute left-1/2 top-2.5 -translate-x-1/2 px-2 py-0.5 border border-[#00e5ff]/55 rounded-sm font-mono text-[9px] font-extrabold tracking-[0.14em] text-cyan-300">
               2-UP SYNC
             </div>
           )}
@@ -538,10 +547,10 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
             return (
               <div
                 key={`dual-hud-${idx}`}
-                className={`absolute ${posClasses} flex items-center gap-1.5 px-2 py-0.5 rounded-sm border backdrop-blur-sm max-w-[46%] ${
+                className={`absolute ${posClasses} vor-glass flex items-center gap-1.5 px-2 py-0.5 rounded-sm border max-w-[46%] ${
                   isActivePane
-                    ? 'bg-cyan-950/88 border-[#00e5ff] text-cyan-100 shadow-[0_0_12px_rgba(0,229,255,0.32)]'
-                    : 'bg-[#06080d]/85 border-[#1f2b3e] text-slate-200'
+                    ? '!border-[#00e5ff]/85 text-cyan-100 shadow-[0_0_12px_rgba(0,229,255,0.28)]'
+                    : 'text-slate-200'
                 }`}
               >
                 <span
@@ -549,10 +558,10 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
                     isActivePane ? 'bg-[#00e5ff]' : 'bg-slate-500'
                   }`}
                 />
-                <span className="font-mono text-[9px] font-extrabold text-cyan-300 shrink-0">
+                <span className="font-mono text-[9px] font-extrabold text-cyan-300 shrink-0 tabular-nums">
                   D{idx + 1}
                 </span>
-                <span className="font-mono text-[10px] font-bold tracking-wider shrink-0">
+                <span className="font-mono text-[10px] font-bold tracking-[0.08em] shrink-0 tabular-nums">
                   {cam.code}
                 </span>
                 <span className="hidden sm:inline font-mono text-[9px] text-slate-300 uppercase truncate max-w-[85px]">
@@ -573,7 +582,7 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
                     onChange={(e) =>
                       onSetDualSlot(slotIdx, e.target.value as CameraId)
                     }
-                    className="pointer-events-auto bg-[#0d121c] border border-[#1f2b3e] hover:border-cyan-400 rounded-[2px] px-1 py-0.5 font-mono text-[9px] text-slate-200 focus:outline-none cursor-pointer shrink-0"
+                    className="pointer-events-auto bg-[#0d121c] border border-white/15 hover:border-cyan-400 rounded-[2px] px-1 py-0.5 font-mono text-[9px] text-slate-200 focus:outline-none cursor-pointer shrink-0"
                   >
                     {incident.cameras.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -606,7 +615,7 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
         <div className="absolute inset-0">
           <div className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-px bg-[#00e5ff]/35 shadow-[0_0_8px_rgba(0,229,255,0.3)]" />
           <div className="absolute left-0 right-0 top-1/2 -translate-y-1/2 h-px bg-[#00e5ff]/35 shadow-[0_0_8px_rgba(0,229,255,0.3)]" />
-          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 border border-[#00e5ff]/50 bg-[#06080d]/80 rounded-full flex items-center justify-center">
+          <div className="vor-glass absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 border !border-[#00e5ff]/55 rounded-full flex items-center justify-center">
             <div className="w-1.5 h-1.5 rounded-full bg-[#00e5ff]" />
           </div>
 
@@ -625,10 +634,10 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
             return (
               <div
                 key={`quad-hud-${idx}`}
-                className={`absolute ${posClasses} flex items-center gap-1.5 px-2 py-0.5 rounded-sm border backdrop-blur-sm max-w-[46%] ${
+                className={`absolute ${posClasses} vor-glass flex items-center gap-1.5 px-2 py-0.5 rounded-sm border max-w-[46%] ${
                   isActiveQuad
-                    ? 'bg-cyan-950/88 border-[#00e5ff] text-cyan-200 shadow-[0_0_10px_rgba(0,229,255,0.3)]'
-                    : 'bg-[#06080d]/82 border-[#1f2b3e] text-slate-300'
+                    ? '!border-[#00e5ff]/85 text-cyan-200 shadow-[0_0_10px_rgba(0,229,255,0.26)]'
+                    : 'text-slate-300'
                 }`}
               >
                 <span
@@ -693,9 +702,9 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
         <div className="flex items-start justify-between gap-2">
           {/* TOP-LEFT: BROADCAST SCOREBUG + VAR CHECK / ON-FIELD / MULTI-PHASE APP */}
           <div className="flex flex-col items-start gap-1.5 min-w-0 max-w-[54%]">
-            <div className="flex items-stretch bg-[#06080d]/90 border border-[#1f2b3e] rounded-sm overflow-hidden shadow-lg backdrop-blur-sm">
-              <div className="px-2 py-1 bg-[#141c2b] border-r border-[#1f2b3e] flex items-center">
-                <span className="font-mono text-[10px] font-bold tracking-wider text-cyan-300 uppercase">
+            <div className="vor-glass flex items-stretch border rounded-sm overflow-hidden">
+              <div className="px-2 py-1 bg-[#141d2e]/85 border-r border-white/10 flex items-center">
+                <span className="font-mono text-[10px] font-bold tracking-[0.12em] text-cyan-300 uppercase">
                   {incident.competition.split(' ')[0]}
                 </span>
               </div>
@@ -705,7 +714,7 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
                   style={{ backgroundColor: incident.homeTeam.kit.primary }}
                 />
                 <span className="text-white">{incident.homeTeam.code}</span>
-                <span className="px-1.5 py-[1px] bg-[#141c2b] text-white font-mono text-xs rounded-[1px]">
+                <span className="px-1.5 py-[1px] bg-[#121a28]/90 border border-white/10 text-white font-mono text-xs rounded-[2px] tabular-nums">
                   {incident.homeTeam.score} - {incident.awayTeam.score}
                 </span>
                 <span className="text-white">{incident.awayTeam.code}</span>
@@ -714,36 +723,36 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
                   style={{ backgroundColor: incident.awayTeam.kit.primary }}
                 />
               </div>
-              <div className="px-2 py-1 bg-[#141c2b] border-l border-[#1f2b3e] font-mono text-[11px] font-bold text-[#ffb300] flex items-center">
+              <div className="px-2 py-1 bg-[#141d2e]/85 border-l border-white/10 font-mono text-[11px] font-bold text-[#ffb300] flex items-center tabular-nums">
                 {incident.minute}
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
               {proofMode ? (
-                <div className="flex items-center gap-1.5 px-2 py-0.5 bg-emerald-950/90 border border-emerald-400/70 rounded-sm shadow-md backdrop-blur-sm">
+                <div className="vor-glass flex items-center gap-1.5 px-2 py-0.5 border !border-emerald-400/65 rounded-sm">
                   <span className="relative flex h-2 w-2">
                     <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
                   </span>
-                  <span className="font-mono text-[10px] font-bold tracking-widest text-emerald-300">
+                  <span className="font-mono text-[10px] font-bold tracking-[0.12em] text-emerald-300">
                     OFFICIAL PROOF
                   </span>
                 </div>
               ) : (
                 !isLiveWatchWatching && (
-                  <div className="flex items-center gap-1.5 px-2 py-0.5 bg-[#06080d]/90 border border-[#ffb300]/60 rounded-sm shadow-md backdrop-blur-sm">
+                  <div className="vor-glass flex items-center gap-1.5 px-2 py-0.5 border !border-[#ffb300]/55 rounded-sm">
                     <span className="relative flex h-2 w-2">
                       <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
                       <span className="relative inline-flex rounded-full h-2 w-2 bg-[#ffb300]" />
                     </span>
-                    <span className="font-mono text-[10px] font-bold tracking-widest text-[#ffb300]">
+                    <span className="font-mono text-[10px] font-bold tracking-[0.12em] text-[#ffb300]">
                       {isPro ? 'VAR CHECK IN PROGRESS' : 'VAR CHECK'}
                     </span>
                   </div>
                 )
               )}
 
-              <div className="px-2 py-0.5 bg-[#0d121c]/90 border border-[#1f2b3e] rounded-sm font-mono text-[10px] font-semibold text-slate-200 backdrop-blur-sm">
+              <div className="vor-glass px-2 py-0.5 border rounded-sm font-mono text-[10px] font-semibold text-slate-200 tracking-[0.06em]">
                 ON-FIELD:{' '}
                 <span className="text-white font-bold">
                   {incident.onFieldCall.decision}
@@ -752,7 +761,7 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
             </div>
 
             {incident.appPhases && incident.appPhases.length > 0 && (
-              <div className="px-2 py-0.5 bg-violet-950/85 border border-violet-400/55 rounded-sm font-mono text-[10px] font-bold tracking-wider text-violet-200 flex items-center gap-1.5 backdrop-blur-sm shadow-md">
+              <div className="vor-glass px-2 py-0.5 border !border-violet-400/55 rounded-sm font-mono text-[10px] font-bold tracking-[0.1em] text-violet-200 flex items-center gap-1.5">
                 <Layers className="w-3 h-3 text-violet-300" />
                 <span>
                   {isPro
@@ -766,7 +775,7 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
             {isPro && (broadcastOverlay.enabled || showFocusPeaking) && (
               <div className="flex flex-wrap items-center gap-1.5">
                 {broadcastOverlay.enabled && (
-                  <div className="flex items-center gap-1.5 px-2 py-0.5 bg-[#06080d]/85 border border-[#1f2b3e] rounded-sm font-mono text-[9px] font-bold tracking-wider text-slate-300 backdrop-blur-sm">
+                  <div className="vor-glass flex items-center gap-1.5 px-2 py-0.5 border rounded-sm font-mono text-[9px] font-bold tracking-[0.1em] text-slate-300 tabular-nums">
                     <Aperture className="w-3 h-3 text-[#00e5ff]" />
                     <span>
                       OPTICAL · f/2.8 · 1/1000s ·{' '}
@@ -777,7 +786,7 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
                   </div>
                 )}
                 {showFocusPeaking && (
-                  <div className="px-2 py-0.5 bg-[#06080d]/85 border border-amber-400/60 rounded-sm font-mono text-[9px] font-bold tracking-widest text-amber-300 flex items-center gap-1 backdrop-blur-sm">
+                  <div className="vor-glass px-2 py-0.5 border !border-amber-400/55 rounded-sm font-mono text-[9px] font-bold tracking-[0.12em] text-amber-300 flex items-center gap-1">
                     <Focus className="w-2.5 h-2.5 text-[#ffb300]" />
                     <span>PEAKING ASSIST: ACTIVE</span>
                   </div>
@@ -788,32 +797,32 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
 
           {/* TOP-RIGHT: CAMERA TALLY, ZOOM, SMPTE (Pro), SPEED TAG */}
           <div className="flex flex-col items-end gap-1.5 min-w-0 max-w-[44%]">
-            <div className="flex items-center gap-1.5 px-2.5 py-1 bg-[#06080d]/90 border border-[#1f2b3e] rounded-sm shadow-lg backdrop-blur-sm max-w-full">
+            <div className="vor-glass flex items-center gap-1.5 px-2.5 py-1 border rounded-sm max-w-full">
               <span className="flex items-center gap-1 shrink-0">
                 <span
                   className={`w-2 h-2 rounded-full ${
-                    isPlaying ? 'bg-[#ff2e4c] animate-pulse' : 'bg-[#00e5ff]'
+                    isPlaying ? 'bg-[#ff2e4c] animate-pulse shadow-[0_0_6px_#ff2e4c]' : 'bg-[#00e5ff]'
                   }`}
                 />
                 {isPro && (
-                  <span className="font-mono text-[10px] font-bold tracking-wider text-slate-400">
+                  <span className="font-mono text-[10px] font-bold tracking-[0.1em] text-slate-400">
                     {isPlaying ? 'REC' : 'HOLD'}
                   </span>
                 )}
               </span>
               {isPro ? (
-                <span className="font-mono text-[11px] font-bold tracking-wider text-white truncate">
+                <span className="font-mono text-[11px] font-bold tracking-[0.06em] text-white truncate tabular-nums">
                   {activeCamera.code} · {activeCamera.name.toUpperCase()} ·{' '}
                   <span className="text-cyan-300">{activeCamera.lensType}</span>
                 </span>
               ) : (
-                <span className="font-mono text-[11px] font-bold tracking-wider text-white truncate">
+                <span className="font-mono text-[11px] font-bold tracking-[0.06em] text-white truncate tabular-nums">
                   {activeCamera.code} · {activeCamera.shortLabel}
                 </span>
               )}
               {!isPro && (
                 <span
-                  className={`px-1.5 py-[1px] border rounded-[2px] font-mono text-[10px] font-bold tracking-wider shrink-0 ${speedTag.classes}`}
+                  className={`px-1.5 py-[1px] border rounded-[2px] font-mono text-[10px] font-bold tracking-[0.08em] shrink-0 tabular-nums ${speedTag.classes}`}
                 >
                   {speedTag.label}
                 </span>
@@ -825,7 +834,7 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
                 <button
                   type="button"
                   onClick={onToggleCinemaMode}
-                  className="pointer-events-auto px-2 py-0.5 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/60 text-emerald-200 rounded-sm font-mono text-[10px] font-bold flex items-center gap-1 backdrop-blur-sm transition-colors"
+                  className="vor-glass pointer-events-auto px-2 py-0.5 border !border-emerald-400/60 hover:bg-emerald-500/25 text-emerald-200 rounded-sm font-mono text-[10px] font-bold flex items-center gap-1 transition-colors"
                 >
                   <Minimize2 className="w-3 h-3" />
                   <span>EXIT CINEMA [F]</span>
@@ -834,10 +843,10 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
 
               {(isPro || zoomState.zoom > 1.05) && (
                 <div
-                  className={`flex items-center gap-1 px-2 py-0.5 rounded-sm border font-mono text-[10px] font-bold backdrop-blur-sm ${
+                  className={`vor-glass flex items-center gap-1 px-2 py-0.5 rounded-sm border font-mono text-[10px] font-bold tabular-nums ${
                     zoomState.zoom > 1.05
-                      ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
-                      : 'bg-[#06080d]/85 border-[#1f2b3e] text-slate-300'
+                      ? '!border-cyan-400/55 text-cyan-200'
+                      : 'text-slate-300'
                   }`}
                 >
                   <ZoomIn className="w-3 h-3" />
@@ -847,12 +856,12 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
 
               {isPro && (
                 <>
-                  <div className="px-2 py-0.5 bg-[#06080d]/90 border border-[#1f2b3e] rounded-sm font-mono text-[10px] font-bold tracking-wider text-slate-100 tabular-nums backdrop-blur-sm">
+                  <div className="vor-glass px-2 py-0.5 border rounded-sm font-mono text-[10px] font-bold tracking-[0.08em] text-slate-100 tabular-nums">
                     {smpte}
                   </div>
 
                   <div
-                    className={`px-2 py-0.5 border rounded-sm font-mono text-[10px] font-bold tracking-wider backdrop-blur-sm ${speedTag.classes}`}
+                    className={`vor-glass px-2 py-0.5 border rounded-sm font-mono text-[10px] font-bold tracking-[0.08em] tabular-nums ${speedTag.classes}`}
                   >
                     {speedTag.label}
                   </div>
@@ -879,13 +888,13 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
                 calibration.defenderLineX !== null ||
                 calibration.attackerLineX !== null;
               return (
-                <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 bg-[#06080d]/94 border border-emerald-400/70 rounded-sm shadow-[0_8px_28px_rgba(0,0,0,0.85)] backdrop-blur-md max-w-full">
+                <div className="vor-glass-strong pointer-events-auto flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 border !border-emerald-400/65 rounded-sm max-w-full">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <Box className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                    <span className="font-mono text-[10px] font-extrabold tracking-wider text-emerald-200 uppercase whitespace-nowrap">
+                    <span className="font-mono text-[10px] font-extrabold tracking-[0.1em] text-emerald-200 uppercase whitespace-nowrap">
                       OFFICIAL GROUND-TRUTH EVIDENCE
                     </span>
-                    <span className="px-1.5 py-[1px] bg-[#141c2b] border border-[#1f2b3e] rounded-[2px] font-mono text-[9px] font-bold text-cyan-300 tabular-nums shrink-0">
+                    <span className="px-1.5 py-[1px] bg-[#141c2b] border border-white/15 rounded-[2px] font-mono text-[9px] font-bold text-cyan-300 tabular-nums shrink-0">
                       F{proofFrame}
                     </span>
                     {ot && (
@@ -956,7 +965,7 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
                         onClick={onCloseProofMode}
                         title="Close Proof Overlay"
                         aria-label="Close Proof"
-                        className="p-0.5 bg-[#141c2b] hover:bg-slate-700 border border-[#1f2b3e] hover:border-slate-400 text-slate-300 hover:text-white rounded-[2px] transition-colors"
+                        className="p-0.5 bg-[#141c2b] hover:bg-slate-700 border border-white/15 hover:border-slate-400 text-slate-300 hover:text-white rounded-[2px] transition-colors"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -966,16 +975,16 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
               );
             })()}
             {academySession?.active && (
-              <div className="flex items-center gap-2 px-3 py-1 bg-[#06080d]/92 border border-amber-400/65 rounded-sm shadow-lg backdrop-blur-md">
+              <div className="vor-glass-strong flex items-center gap-2 px-3 py-1 border !border-amber-400/65 rounded-sm">
                 <Timer className="w-3.5 h-3.5 text-[#ffb300] shrink-0" />
-                <span className="font-mono text-[10px] font-extrabold tracking-wider text-amber-200 uppercase whitespace-nowrap">
+                <span className="font-mono text-[10px] font-extrabold tracking-[0.08em] text-amber-200 uppercase whitespace-nowrap tabular-nums">
                   DRILL: {academySession.drill.title} · ROUND{' '}
                   {academySession.roundIndex + 1}/{academySession.totalRounds} ·{' '}
                   {Math.max(0, Math.ceil(academySession.remainingSec))}s
                 </span>
                 {academySession.lastRoundFeedback && (
                   <span
-                    className={`px-1.5 py-[1px] rounded-[2px] font-mono text-[9px] font-extrabold ${
+                    className={`px-1.5 py-[1px] rounded-[2px] font-mono text-[9px] font-extrabold tabular-nums ${
                       academySession.lastRoundFeedback.passed
                         ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/60'
                         : 'bg-rose-500/25 text-rose-200 border border-rose-400/60'
@@ -989,12 +998,12 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
             )}
 
             {isLiveWatchWatching && (
-              <div className="flex items-center gap-2 px-3 py-1 bg-rose-950/92 border border-rose-400/70 rounded-sm shadow-lg backdrop-blur-md max-w-full">
+              <div className="vor-glass-strong flex items-center gap-2 px-3 py-1 border !border-rose-400/70 rounded-sm max-w-full">
                 <span className="relative flex h-2 w-2 shrink-0">
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-80" />
                   <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500" />
                 </span>
-                <span className="font-mono text-[10px] font-extrabold tracking-widest text-rose-100 uppercase whitespace-nowrap">
+                <span className="font-mono text-[10px] font-extrabold tracking-[0.12em] text-rose-100 uppercase whitespace-nowrap">
                   LIVE MATCH FEED
                 </span>
                 {incident.liveWatch?.broadcastTicker && (
@@ -1006,9 +1015,9 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
             )}
 
             {freeOrbit && (
-              <div className="pointer-events-auto flex items-center gap-2 px-3 py-1 bg-[#06080d]/92 border border-[#00e5ff]/70 rounded-sm shadow-[0_6px_24px_rgba(0,0,0,0.75)] backdrop-blur-md">
+              <div className="vor-glass-strong pointer-events-auto flex items-center gap-2 px-3 py-1 border !border-[#00e5ff]/65 rounded-sm">
                 <Orbit className="w-3.5 h-3.5 text-[#00e5ff] shrink-0" />
-                <span className="font-mono text-[10px] font-bold tracking-wide text-cyan-100 whitespace-nowrap">
+                <span className="font-mono text-[10px] font-bold tracking-[0.06em] text-cyan-100 whitespace-nowrap">
                   360° FREE ORBIT · Drag to rotate · Scroll to zoom
                 </span>
                 <button
@@ -1023,8 +1032,11 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
 
             {toolAccent.prompt && (
               <div
-                className="flex items-center gap-2 px-3.5 py-1.5 bg-[#06080d]/95 border-2 rounded-sm shadow-[0_8px_28px_rgba(0,0,0,0.85)] backdrop-blur-md max-w-full"
-                style={{ borderColor: toolAccent.stroke }}
+                className="vor-glass-strong flex items-center gap-2 px-3.5 py-1.5 border rounded-sm max-w-full"
+                style={{
+                  borderColor: toolAccent.stroke,
+                  boxShadow: `inset 0 1px 0 rgba(255,255,255,0.12), 0 8px 28px rgba(0,0,0,0.75), 0 0 14px ${toolAccent.stroke}28`,
+                }}
               >
                 {activeTool === 'pin_contact' ? (
                   <Target className="w-3.5 h-3.5 text-[#ffb300] shrink-0" />
@@ -1065,15 +1077,15 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
       {/* HAWK-EYE GLT 2D CROSS-SECTION CARD (docks beside Radar when Radar is open so zero overlap) */}
       {showGltCard && gltTruth && gltGeometry && (
         <div
-          className={`pointer-events-auto absolute ${
+          className={`vor-glass-strong pointer-events-auto absolute ${
             showRadar ? 'right-[240px] lg:right-[246px]' : 'right-2.5'
           } ${
             hasBothLines ? 'bottom-12' : 'bottom-2.5'
-          } z-20 w-[228px] lg:w-[258px] max-w-[calc(100%-20px)] bg-[#06080d]/95 border rounded-sm shadow-[0_12px_36px_rgba(0,0,0,0.85)] backdrop-blur-md overflow-hidden ${
-            gltTruth.isGoal ? 'border-emerald-400/75' : 'border-rose-400/75'
+          } z-20 w-[228px] lg:w-[258px] max-w-[calc(100%-20px)] border rounded-sm overflow-hidden ${
+            gltTruth.isGoal ? '!border-emerald-400/70' : '!border-rose-400/70'
           }`}
         >
-          <div className="px-2.5 py-1.5 bg-[#0d121c] border-b border-[#1f2b3e] flex items-center justify-between gap-2">
+          <div className="px-2.5 py-1.5 bg-[#0f1624]/90 border-b border-white/10 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <span
                 className={`px-1.5 py-[1px] rounded-[2px] font-mono text-[10px] font-extrabold tracking-wider ${
@@ -1231,30 +1243,30 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
             <button
               type="button"
               onClick={handleToggleComms}
-              className="pointer-events-auto absolute bottom-2.5 left-2.5 px-2.5 py-1 bg-[#06080d]/85 hover:bg-[#141c2b] border border-[#1f2b3e] hover:border-cyan-400/50 rounded-sm font-mono text-[10px] font-bold text-slate-300 hover:text-cyan-200 flex items-center gap-1.5 backdrop-blur-sm transition-colors"
+              className="vor-glass pointer-events-auto absolute bottom-2.5 left-2.5 px-2.5 py-1 hover:bg-[#141c2b]/90 border hover:!border-cyan-400/50 rounded-sm font-mono text-[10px] font-bold text-slate-300 hover:text-cyan-200 flex items-center gap-1.5 transition-colors"
             >
               <MessageSquare className="w-3 h-3 text-[#00e5ff]" />
               <span>Show Comms</span>
             </button>
           ) : isPro ? (
             <div
-              className={`pointer-events-auto absolute bottom-2.5 left-2.5 ${
+              className={`vor-glass-strong pointer-events-auto absolute bottom-2.5 left-2.5 ${
                 showGltCard && showRadar
                   ? 'w-[250px] lg:w-[330px] max-w-[34%] lg:max-w-[44%]'
                   : 'w-[330px] max-w-[44%]'
-              } bg-[#06080d]/94 border border-[#2a3b55] rounded-sm p-2 backdrop-blur-md shadow-xl`}
+              } border rounded-sm p-2`}
             >
-              <div className="flex items-center justify-between border-b border-[#1f2b3e] pb-1 mb-1.5">
+              <div className="flex items-center justify-between border-b border-white/10 pb-1 mb-1.5">
                 <div className="flex items-center gap-1.5">
                   <Radio className="w-3 h-3 text-[#00e5ff]" />
-                  <span className="font-mono text-[9px] font-bold tracking-widest text-cyan-300 uppercase">
+                  <span className="font-mono text-[9px] font-bold tracking-[0.14em] text-cyan-300 uppercase">
                     LIVE VOR // REF COMMS
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
                   <div className="flex items-center gap-1">
                     <Mic className="w-3 h-3 text-emerald-400" />
-                    <span className="font-mono text-[9px] text-emerald-400 font-semibold">
+                    <span className="font-mono text-[9px] text-emerald-400 font-semibold tracking-wider">
                       CH-1 OPEN
                     </span>
                   </div>
@@ -1297,7 +1309,7 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
             </div>
           ) : (
             /* Standard Mode: Sleek single-line live subtitle strip */
-            <div className="pointer-events-auto absolute bottom-2.5 left-2.5 max-w-[min(520px,62%)] bg-[#06080d]/88 border border-[#1f2b3e] rounded-sm px-2.5 py-1.5 backdrop-blur-sm shadow-lg flex items-center gap-2">
+            <div className="vor-glass pointer-events-auto absolute bottom-2.5 left-2.5 max-w-[min(520px,62%)] border rounded-sm px-2.5 py-1.5 flex items-center gap-2">
               <span
                 className={`px-1.5 py-[1px] text-[9px] font-mono font-bold border rounded-[2px] shrink-0 ${getSpeakerBadge(
                   visibleComms[visibleComms.length - 1].speaker
@@ -1326,7 +1338,7 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
       {(hasBothLines ||
         calibration.defenderLineX !== null ||
         calibration.attackerLineX !== null) && (
-        <div className="absolute bottom-2.5 right-2.5 px-3 py-1.5 bg-[#06080d]/92 border border-[#1f2b3e] rounded-sm shadow-[0_4px_20px_rgba(0,0,0,0.7)] backdrop-blur-md flex items-center gap-2 whitespace-nowrap">
+        <div className="vor-glass-strong absolute bottom-2.5 right-2.5 px-3 py-1.5 border rounded-sm flex items-center gap-2 whitespace-nowrap">
           {isPro && calibration.defenderLineX !== null && (
             <span className="font-mono text-[11px] font-bold text-blue-400 tabular-nums">
               BLUE DEF: {calibration.defenderLineX.toFixed(2)}m
@@ -1375,12 +1387,12 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
       {/* LIVE STADIUM VERDICT LOWER-THIRD BAR */}
       {stadiumVerdict && (
         <div
-          className={`absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-[min(640px,92%)] bg-[#06080d]/95 border-2 rounded-sm shadow-[0_12px_40px_rgba(0,0,0,0.9)] backdrop-blur-md px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 ${
+          className={`vor-glass-strong absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-[min(640px,92%)] border-2 rounded-sm px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 ${
             stadiumVerdict.status === 'OFR_REVIEW'
-              ? 'border-[#ffb300]'
+              ? '!border-[#ffb300]'
               : stadiumVerdict.isPositiveCall
-                ? 'border-emerald-400'
-                : 'border-[#ff2e4c]'
+                ? '!border-emerald-400'
+                : '!border-[#ff2e4c]'
           }`}
         >
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -1413,7 +1425,7 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
                 >
                   {stadiumVerdict.status.replace(/_/g, ' ')}
                 </span>
-                <span className="font-mono text-[9px] font-bold text-slate-400 uppercase">
+                <span className="font-mono text-[9px] font-bold text-slate-400 uppercase tracking-wider">
                   STADIUM BIG SCREEN ·{' '}
                   {stadiumVerdict.actionType.replace(/_/g, ' ')}
                 </span>
@@ -1428,7 +1440,7 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
             <button
               type="button"
               onClick={onSkipVerdictPreview}
-              className="pointer-events-auto h-8 px-3 bg-gradient-to-r from-cyan-500 to-[#00e5ff] hover:from-cyan-400 hover:to-cyan-300 border border-cyan-200 text-slate-950 rounded-sm font-display text-sm font-extrabold tracking-wider uppercase flex items-center gap-1 shrink-0 shadow-[0_0_16px_rgba(0,229,255,0.3)] transition-all"
+              className="vor-key-sheen pointer-events-auto h-8 px-3 bg-gradient-to-r from-cyan-500 to-[#00e5ff] hover:from-cyan-400 hover:to-cyan-300 border border-cyan-200 text-slate-950 rounded-sm font-display text-sm font-extrabold tracking-wider uppercase flex items-center gap-1 shrink-0 shadow-[0_0_16px_rgba(0,229,255,0.3)] transition-all"
             >
               <span>OPEN KMI REPORT</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -1440,20 +1452,20 @@ export const BroadcastHud: React.FC<BroadcastHudProps> = ({
       {/* 4x LIVE PIXEL MAGNIFIER LOUPE */}
       {showLoupe && hoverInfo && (
         <div
-          className="absolute z-30 flex flex-col bg-[#06080d]/95 border-2 rounded-sm shadow-[0_8px_32px_rgba(0,0,0,0.85)] overflow-hidden"
+          className="vor-glass-strong absolute z-30 flex flex-col border-2 rounded-sm overflow-hidden"
           style={{
             left: `${loupeCoords.left}px`,
             top: `${loupeCoords.top}px`,
             borderColor: toolAccent.stroke,
           }}
         >
-          <div className="flex items-center justify-between px-1.5 py-0.5 bg-[#0d121c] border-b border-[#1f2b3e]">
+          <div className="flex items-center justify-between px-1.5 py-0.5 bg-[#0f1624]/92 border-b border-white/10">
             <div className="flex items-center gap-1">
               <Crosshair
                 className="w-2.5 h-2.5"
                 style={{ color: toolAccent.stroke }}
               />
-              <span className="font-mono text-[9px] font-bold tracking-wider text-slate-200">
+              <span className="font-mono text-[9px] font-bold tracking-[0.1em] text-slate-200">
                 4.0x OPTIC
               </span>
             </div>

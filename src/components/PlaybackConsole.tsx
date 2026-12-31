@@ -191,14 +191,14 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
   // Live Match Watch Watching State: Lock manual scrubbing and surface Stop Play CTA
   if (liveWatchWatching) {
     return (
-      <div className="w-full bg-[#0d121c] border border-rose-500/60 rounded-sm p-2.5 flex flex-col gap-2 select-none shadow-[0_0_24px_rgba(255,46,76,0.18)]">
+      <div className="vor-chassis w-full border border-rose-500/60 rounded-sm p-2.5 flex flex-col gap-2 select-none shadow-[0_0_24px_rgba(255,46,76,0.18)]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="relative flex h-2.5 w-2.5">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-80" />
               <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#ff2e4c]" />
             </span>
-            <span className="font-mono text-xs font-extrabold tracking-wider text-rose-200 uppercase">
+            <span className="font-mono text-xs font-extrabold tracking-[0.1em] text-rose-200 uppercase">
               LIVE BROADCAST STREAM &mdash; SCRUBBING LOCKED UNTIL YOU STOP PLAY
             </span>
           </div>
@@ -208,7 +208,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
         </div>
 
         {/* Read-Only Live Stream Progress Track */}
-        <div className="h-2.5 w-full bg-[#06080d] border border-[#1f2b3e] rounded-full overflow-hidden">
+        <div className="vor-well h-2.5 w-full border rounded-full overflow-hidden">
           <div
             className="h-full bg-gradient-to-r from-rose-600 via-[#ff2e4c] to-amber-400 transition-all duration-75"
             style={{ width: `${progressPct}%` }}
@@ -218,7 +218,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
         <div className="flex items-center justify-between gap-3">
           <span className="font-sans text-xs text-slate-300">
             Watch live play closely. Press{' '}
-            <kbd className="px-1.5 py-0.5 bg-[#141c2b] border border-[#1f2b3e] rounded-[2px] font-mono text-[10px] text-amber-300">
+            <kbd className="px-1.5 py-0.5 bg-[#141c2b] border border-white/15 rounded-[2px] font-mono text-[10px] text-amber-300">
               Space
             </kbd>{' '}
             if you spot a clear &amp; obvious offence.
@@ -228,7 +228,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
             <button
               type="button"
               onClick={onStopPlayLiveWatch}
-              className="px-4 py-2 bg-gradient-to-r from-rose-600 to-[#ff2e4c] hover:from-rose-500 hover:to-rose-400 border border-amber-200 text-white rounded-sm font-display text-base font-extrabold tracking-wider uppercase flex items-center gap-2 shadow-[0_0_20px_rgba(255,46,76,0.4)] transition-all shrink-0"
+              className="vor-key-sheen px-4 py-2 bg-gradient-to-r from-rose-600 to-[#ff2e4c] hover:from-rose-500 hover:to-rose-400 border border-amber-200 text-white rounded-sm font-display text-base font-extrabold tracking-wider uppercase flex items-center gap-2 shadow-[0_0_20px_rgba(255,46,76,0.4)] transition-all shrink-0"
             >
               <Radio className="w-4 h-4" />
               <span>[SPACE] STOP PLAY — VAR CHECK!</span>
@@ -240,16 +240,16 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
   }
 
   return (
-    <div className="w-full bg-[#0d121c] border border-[#1f2b3e] rounded-sm p-2.5 flex flex-col gap-2 select-none">
+    <div className="vor-chassis w-full border rounded-sm p-2.5 flex flex-col gap-2 select-none">
       {/* Row 1: Timeline Scrubber + Quick Jumps */}
       <div className="flex flex-col gap-1">
         <div className="flex items-center justify-between text-[10px] font-mono gap-2">
           <div className="flex items-center gap-2">
-            <span className="text-slate-300 font-semibold tracking-wider">
+            <span className="text-slate-300 font-semibold tracking-[0.1em]">
               {isPro ? 'EVS LSM-VIA TIMELINE' : 'Replay Timeline'}
             </span>
             {isPro ? (
-              <span className="px-1.5 py-[1px] bg-[#06080d] border border-[#1f2b3e] rounded-[1px] text-cyan-300 font-bold tabular-nums">
+              <span className="vor-well px-1.5 py-[1px] border rounded-[2px] text-cyan-300 font-bold tabular-nums">
                 FRM {String(clampedFrame).padStart(4, '0')} /{' '}
                 {String(totalFrames).padStart(4, '0')}
               </span>
@@ -305,7 +305,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
         </div>
 
         {/* Scrubber Track with Event Pin Rail + Tick Ruler + Incident & Kick Markers */}
-        <div className="relative h-10 bg-[#06080d] border border-[#1f2b3e] rounded-sm overflow-visible">
+        <div className="vor-well relative h-10 border rounded-sm overflow-visible">
           {/* Interactive Event Pin Rail */}
           <div className="relative h-4 mx-1 pointer-events-none">
             {sortedEvents.map((ev, idx) => {
@@ -368,7 +368,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
               ))}
             </div>
 
-            <div className="relative w-full h-1.5 bg-[#141c2b] rounded-full overflow-visible pointer-events-none">
+            <div className="relative w-full h-1.5 bg-[#121a29] rounded-full overflow-visible pointer-events-none">
               <div
                 className="h-full bg-gradient-to-r from-cyan-600 to-[#00e5ff] rounded-full"
                 style={{ width: `${progressPct}%` }}
@@ -415,7 +415,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
         {/* Pro-only Quick-Jump Event Legend Row */}
         {isPro && sortedEvents.length > 0 && (
           <div className="flex flex-wrap items-center gap-1 pt-0.5">
-            <span className="font-mono text-[9px] font-bold tracking-wider text-slate-500 uppercase mr-0.5">
+            <span className="font-mono text-[9px] font-bold tracking-[0.12em] text-slate-500 uppercase mr-0.5">
               EVENT PINS:
             </span>
             {sortedEvents.map((ev, idx) => {
@@ -427,7 +427,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
                   type="button"
                   onClick={() => onSeekFrame(ev.frame)}
                   title={`Seek to Frame ${ev.frame}: ${ev.label}`}
-                  className={`px-1.5 py-[1px] border rounded-[2px] font-mono text-[9px] font-bold flex items-center gap-1 transition-all ${
+                  className={`vor-key-sheen px-1.5 py-[1px] border rounded-[2px] font-mono text-[9px] font-bold flex items-center gap-1 transition-all ${
                     style.pillClass
                   } ${isNear ? 'ring-1 ring-white/80' : ''}`}
                 >
@@ -447,7 +447,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
             type="button"
             onClick={() => onStepFrame(-5)}
             title="Step Back 5 Frames"
-            className="h-8 px-2 bg-[#06080d] hover:bg-[#141c2b] border border-[#1f2b3e] hover:border-cyan-500/50 text-slate-200 rounded-sm font-mono text-[11px] font-bold flex items-center gap-0.5 transition-colors"
+            className="vor-key-sheen h-8 px-2 bg-[#0b101b] hover:bg-[#151e30] border border-white/12 hover:border-cyan-500/50 text-slate-200 rounded-sm font-mono text-[11px] font-bold flex items-center gap-0.5 transition-colors tabular-nums"
           >
             <SkipBack className="w-3 h-3" />
             <span>-5f</span>
@@ -457,7 +457,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
             type="button"
             onClick={() => onStepFrame(-1)}
             title="Step Back 1 Frame (Left Arrow)"
-            className="h-8 px-2 bg-[#06080d] hover:bg-[#141c2b] border border-[#1f2b3e] hover:border-cyan-500/50 text-slate-200 rounded-sm font-mono text-[11px] font-bold flex items-center gap-0.5 transition-colors"
+            className="vor-key-sheen h-8 px-2 bg-[#0b101b] hover:bg-[#151e30] border border-white/12 hover:border-cyan-500/50 text-slate-200 rounded-sm font-mono text-[11px] font-bold flex items-center gap-0.5 transition-colors tabular-nums"
           >
             <ChevronLeft className="w-3.5 h-3.5" />
             <span>-1f</span>
@@ -467,10 +467,10 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
             type="button"
             onClick={onTogglePlay}
             title="Play / Pause [Space]"
-            className={`h-8 px-3.5 rounded-sm border font-mono text-xs font-bold tracking-wider flex items-center gap-1.5 transition-all ${
+            className={`vor-key-sheen h-8 px-3.5 rounded-sm border font-mono text-xs font-bold tracking-[0.1em] flex items-center gap-1.5 transition-all ${
               isPlaying
-                ? 'bg-rose-500/20 border-rose-500/60 text-rose-200 hover:bg-rose-500/30 shadow-[0_0_12px_rgba(255,46,76,0.2)]'
-                : 'bg-emerald-500/20 border-emerald-500/60 text-emerald-200 hover:bg-emerald-500/30 shadow-[0_0_12px_rgba(16,185,129,0.2)]'
+                ? 'bg-rose-500/20 border-rose-400/70 text-rose-100 hover:bg-rose-500/30 shadow-[0_0_14px_rgba(255,46,76,0.22)]'
+                : 'bg-emerald-500/20 border-emerald-400/70 text-emerald-100 hover:bg-emerald-500/30 shadow-[0_0_14px_rgba(16,185,129,0.22)]'
             }`}
           >
             {isPlaying ? (
@@ -490,7 +490,7 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
             type="button"
             onClick={() => onStepFrame(1)}
             title="Step Forward 1 Frame (Right Arrow)"
-            className="h-8 px-2 bg-[#06080d] hover:bg-[#141c2b] border border-[#1f2b3e] hover:border-cyan-500/50 text-slate-200 rounded-sm font-mono text-[11px] font-bold flex items-center gap-0.5 transition-colors"
+            className="vor-key-sheen h-8 px-2 bg-[#0b101b] hover:bg-[#151e30] border border-white/12 hover:border-cyan-500/50 text-slate-200 rounded-sm font-mono text-[11px] font-bold flex items-center gap-0.5 transition-colors tabular-nums"
           >
             <span>+1f</span>
             <ChevronRight className="w-3.5 h-3.5" />
@@ -500,14 +500,14 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
             type="button"
             onClick={() => onStepFrame(5)}
             title="Step Forward 5 Frames"
-            className="h-8 px-2 bg-[#06080d] hover:bg-[#141c2b] border border-[#1f2b3e] hover:border-cyan-500/50 text-slate-200 rounded-sm font-mono text-[11px] font-bold flex items-center gap-0.5 transition-colors"
+            className="vor-key-sheen h-8 px-2 bg-[#0b101b] hover:bg-[#151e30] border border-white/12 hover:border-cyan-500/50 text-slate-200 rounded-sm font-mono text-[11px] font-bold flex items-center gap-0.5 transition-colors tabular-nums"
           >
             <span>+5f</span>
             <SkipForward className="w-3 h-3" />
           </button>
         </div>
 
-        <div className="flex items-center gap-1 bg-[#06080d] p-0.5 border border-[#1f2b3e] rounded-sm">
+        <div className="vor-well flex items-center gap-1 p-0.5 border rounded-sm">
           {speedOptions.map((opt) => {
             const active = Math.abs(speed - opt.value) < 0.01;
             const isRealTime = opt.value === 1.0;
@@ -516,11 +516,11 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
                 key={opt.value}
                 type="button"
                 onClick={() => onSetSpeed(opt.value)}
-                className={`h-7 px-2 rounded-[2px] font-mono text-[10px] font-bold tracking-wider transition-all ${
+                className={`h-7 px-2 rounded-[2px] font-mono text-[10px] font-bold tracking-[0.08em] transition-all tabular-nums ${
                   active
                     ? isRealTime
-                      ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/60'
-                      : 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/60'
+                      ? 'vor-key-sheen bg-emerald-500/25 text-emerald-100 border border-emerald-400/65'
+                      : 'vor-key-sheen bg-cyan-500/25 text-cyan-100 border border-cyan-400/65'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-[#141c2b] border border-transparent'
                 }`}
               >
@@ -531,12 +531,12 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
         </div>
 
         {isPro && (
-          <div className="flex items-center gap-2 pl-2 border-l border-[#1f2b3e]">
+          <div className="flex items-center gap-2 pl-2 border-l border-white/10">
             <div className="hidden sm:flex flex-col items-end leading-tight">
-              <span className="font-mono text-[9px] font-bold tracking-wider text-slate-400">
+              <span className="font-mono text-[9px] font-bold tracking-[0.12em] text-slate-400">
                 JOG WHEEL
               </span>
-              <span className="font-mono text-[8px] text-cyan-400/80">
+              <span className="font-mono text-[8px] text-cyan-400/80 tracking-wider">
                 DRAG / SCROLL
               </span>
             </div>
@@ -565,12 +565,12 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
               title="Drag left/right or scroll wheel to jog frame-by-frame"
               className={`relative w-11 h-11 rounded-full cursor-ew-resize flex items-center justify-center border-2 transition-shadow ${
                 isDraggingJog
-                  ? 'border-[#00e5ff] shadow-[0_0_14px_rgba(0,229,255,0.45)]'
-                  : 'border-[#2c3b55] hover:border-cyan-500/70'
+                  ? 'border-[#00e5ff] shadow-[0_0_16px_rgba(0,229,255,0.45),inset_0_1px_4px_rgba(255,255,255,0.18)]'
+                  : 'border-[#334563] hover:border-cyan-500/70 shadow-[inset_0_1px_2px_rgba(255,255,255,0.12),0_4px_12px_rgba(0,0,0,0.65)]'
               }`}
               style={{
                 background:
-                  'radial-gradient(circle at 35% 30%, #2a374f 0%, #141c2b 58%, #070a10 100%)',
+                  'radial-gradient(circle at 32% 28%, #31415c 0%, #141d2d 55%, #06090f 100%)',
               }}
             >
               <div
@@ -587,11 +587,11 @@ export const PlaybackConsole: React.FC<PlaybackConsoleProps> = ({
                     }}
                   />
                 ))}
-                <div className="absolute top-2 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-[#06080d] border border-[#00e5ff]/70 shadow-inner" />
+                <div className="absolute top-2 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-[#06080d] border border-[#00e5ff]/75 shadow-inner" />
               </div>
 
-              <div className="w-4 h-4 rounded-full bg-[#0a0f18] border border-slate-600/70 flex items-center justify-center pointer-events-none">
-                <div className="w-1.5 h-1.5 rounded-full bg-[#00e5ff]/80" />
+              <div className="w-4 h-4 rounded-full bg-[#0a0f18] border border-slate-500/70 flex items-center justify-center pointer-events-none shadow-inner">
+                <div className="w-1.5 h-1.5 rounded-full bg-[#00e5ff]/85" />
               </div>
             </div>
           </div>
