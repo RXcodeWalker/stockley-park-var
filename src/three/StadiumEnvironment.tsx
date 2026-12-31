@@ -20,9 +20,15 @@ import {
 } from '../types/var';
 import {
   createAnamorphicFlareTexture,
+  createArchitecturalConcreteNormalTexture,
+  createArchitecturalConcreteRoughnessTexture,
+  createArchitecturalConcreteTexture,
   createCameraFlashSpriteTexture,
   createConcreteApronTexture,
   createDrainageGrateTexture,
+  createGalvanizedSteelNormalTexture,
+  createGalvanizedSteelRoughnessTexture,
+  createGalvanizedSteelTexture,
   createGoalNetTexture,
   createJumbotronTexture,
   createLedBoardTexture,
@@ -35,6 +41,9 @@ import {
   createSoftGlowSpriteTexture,
   createTechnicalApronTexture,
   createTierBannerTexture,
+  createTunnelHeaderSignTexture,
+  createTunnelSponsorWallTexture,
+  getHospitalitySuiteTextures,
 } from './textures';
 import {
   BANNER_FRAGMENT_SHADER,
@@ -309,10 +318,15 @@ type Profile2D = ReadonlyArray<readonly [number, number]>;
 function pushOrientedQuad(
   positions: number[],
   normals: number[],
+  uvs: number[],
   p00: THREE.Vector3,
   p10: THREE.Vector3,
   p11: THREE.Vector3,
   p01: THREE.Vector3,
+  u0: number,
+  u1: number,
+  v0: number,
+  v1: number,
   expectedNormal: THREE.Vector3
 ): void {
   const e1 = p10.clone().sub(p00);
@@ -330,6 +344,14 @@ function pushOrientedQuad(
       p11.x, p11.y, p11.z,
       p01.x, p01.y, p01.z
     );
+    uvs.push(
+      u0, v0,
+      u1, v0,
+      u1, v1,
+      u0, v0,
+      u1, v1,
+      u0, v1
+    );
   } else {
     positions.push(
       p00.x, p00.y, p00.z,
@@ -338,6 +360,14 @@ function pushOrientedQuad(
       p00.x, p00.y, p00.z,
       p01.x, p01.y, p01.z,
       p11.x, p11.y, p11.z
+    );
+    uvs.push(
+      u0, v0,
+      u1, v1,
+      u1, v0,
+      u0, v0,
+      u0, v1,
+      u1, v1
     );
   }
 
@@ -350,10 +380,17 @@ function pushOrientedQuad(
  * Sweeps a 2D cross-section profile [(d, y), ...] continuously around the entire
  * stadium perimeter: 4 straight stands + 4 corner 90-degree quadrants.
  * `d` is radial distance outward from the inner bowl boundary.
+ * Generates continuous world-arc-length UVs so PBR concrete & suite textures wrap seamlessly.
  */
-function buildFullStadiumRingGeometry(profile: Profile2D): THREE.BufferGeometry {
+function buildFullStadiumRingGeometry(
+  profile: Profile2D,
+  uScale = 0.085,
+  vScale = 0.14,
+  normalizeV = false
+): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
+  const uvs: number[] = [];
 
   const corners: Array<{
     cx: number;
@@ -442,19 +479,34 @@ function buildFullStadiumRingGeometry(profile: Profile2D): THREE.BufferGeometry 
     });
   }
 
+  // Precompute cumulative profile arc length for crisp vertical UV mapping
+  const profArc: number[] = [0];
+  for (let p = 0; p < profile.length - 1; p++) {
+    const dr = profile[p + 1][0] - profile[p][0];
+    const dy = profile[p + 1][1] - profile[p][1];
+    profArc.push(profArc[p] + Math.hypot(dr, dy));
+  }
+  const totalProfArc = Math.max(1e-5, profArc[profArc.length - 1]);
+
   const p00 = new THREE.Vector3();
   const p10 = new THREE.Vector3();
   const p11 = new THREE.Vector3();
   const p01 = new THREE.Vector3();
   const expectedN = new THREE.Vector3();
 
+  let cumPerimeter = 0;
   for (let s = 0; s < slices.length - 1; s++) {
     const a = slices[s];
     const b = slices[s + 1];
+    const segLen = Math.hypot(b.ox - a.ox, b.oz - a.oz);
     // Skip zero-length seam slices
-    if (Math.hypot(b.ox - a.ox, b.oz - a.oz) < 1e-4 && Math.hypot(b.nx - a.nx, b.nz - a.nz) < 1e-4) {
+    if (segLen < 1e-4 && Math.hypot(b.nx - a.nx, b.nz - a.nz) < 1e-4) {
       continue;
     }
+
+    const u0 = cumPerimeter * uScale;
+    cumPerimeter += segLen;
+    const u1 = cumPerimeter * uScale;
 
     const midNx = (a.nx + b.nx) * 0.5;
     const midNz = (a.nz + b.nz) * 0.5;
@@ -478,14 +530,18 @@ function buildFullStadiumRingGeometry(profile: Profile2D): THREE.BufferGeometry 
       p11.set(b.ox + b.nx * d1, y1, b.oz + b.nz * d1);
       p01.set(a.ox + a.nx * d1, y1, a.oz + a.nz * d1);
 
+      const v0 = normalizeV ? profArc[p] / totalProfArc : profArc[p] * vScale;
+      const v1 = normalizeV ? profArc[p + 1] / totalProfArc : profArc[p + 1] * vScale;
+
       expectedN.set(avgNx * nr, ny, avgNz * nr);
-      pushOrientedQuad(positions, normals, p00, p10, p11, p01, expectedN);
+      pushOrientedQuad(positions, normals, uvs, p00, p10, p11, p01, u0, u1, v0, v1, expectedN);
     }
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   return geo;
 }
 
@@ -502,8 +558,8 @@ function createBowlConcreteGeometry(): THREE.BufferGeometry {
     profile.push([d, y]);
   }
 
-  // Mid Concourse & Upper Tier Cantilever Lip (d: 10.35 -> 11.4, y: 8.62 -> 10.95)
-  profile.push([11.8, 8.62], [11.8, 10.35], [10.8, 10.35], [10.8, 10.95]);
+  // Mid Concourse Hospitality Gallery Recess & Upper Tier Cantilever Lip (d: 10.35 -> 11.8 -> 10.8)
+  profile.push([11.8, 8.62], [11.8, 10.42], [10.8, 10.42], [10.8, 10.95]);
 
   // Upper Seating Tier: 9 steeper terraced steps (d: 10.8 -> 21.6, y: 10.95 -> 19.95)
   d = 10.8;
@@ -517,7 +573,7 @@ function createBowlConcreteGeometry(): THREE.BufferGeometry {
 
   // Upper Concourse + Rear Perimeter Wall + Exterior Facade Enclosure Down to Ground
   profile.push([23.3, 19.95], [23.3, 25.55], [23.75, 25.55], [23.75, 0]);
-  return buildFullStadiumRingGeometry(profile);
+  return buildFullStadiumRingGeometry(profile, 0.085, 0.14);
 }
 
 function createRoofCanopyGeometry(): THREE.BufferGeometry {
@@ -529,17 +585,46 @@ function createRoofCanopyGeometry(): THREE.BufferGeometry {
     [24.0, 26.25],
     [23.9, 25.65],
   ];
-  return buildFullStadiumRingGeometry(profile);
+  return buildFullStadiumRingGeometry(profile, 0.06, 0.08);
+}
+
+function createRoofPolycarbonateLipGeometry(): THREE.BufferGeometry {
+  // Translucent polycarbonate inner leading roof lip catching floodlight bounce
+  const profile: Profile2D = [
+    [3.85, 23.66],
+    [2.55, 23.5],
+    [2.55, 23.64],
+    [3.85, 23.82],
+  ];
+  return buildFullStadiumRingGeometry(profile, 0.08, 0.35);
+}
+
+function createHospitalitySuiteRibbonGeometry(): THREE.BufferGeometry {
+  // Continuous recessed interior box gallery wall running cleanly under upper-tier cantilever lip
+  const profile: Profile2D = [
+    [11.42, 8.66],
+    [11.42, 10.38],
+  ];
+  return buildFullStadiumRingGeometry(profile, 0.032, 1.0, true);
+}
+
+function createHospitalitySuiteGlassGeometry(): THREE.BufferGeometry {
+  // Subtle angled reflective outer glazing slightly ahead of interior suites
+  const profile: Profile2D = [
+    [11.34, 8.66],
+    [11.34, 10.38],
+  ];
+  return buildFullStadiumRingGeometry(profile, 0.04, 1.0, true);
 }
 
 function createFasciaRibbonGeometry(): THREE.BufferGeometry {
   const profile: Profile2D = [
-    [10.75, 9.25],
-    [10.75, 10.12],
-    [11.05, 10.12],
-    [11.05, 9.25],
+    [10.75, 10.4],
+    [10.75, 10.94],
+    [11.05, 10.94],
+    [11.05, 10.4],
   ];
-  return buildFullStadiumRingGeometry(profile);
+  return buildFullStadiumRingGeometry(profile, 0.08, 0.5);
 }
 
 function createCatwalkBeamGeometry(): THREE.BufferGeometry {
@@ -551,7 +636,7 @@ function createCatwalkBeamGeometry(): THREE.BufferGeometry {
     [6.02, 22.02],
     [4.85, 22.02],
   ];
-  return buildFullStadiumRingGeometry(profile);
+  return buildFullStadiumRingGeometry(profile, 0.12, 0.35);
 }
 
 function createCatwalkLedStripGeometry(): THREE.BufferGeometry {
@@ -562,7 +647,7 @@ function createCatwalkLedStripGeometry(): THREE.BufferGeometry {
     [4.87, 22.06],
     [4.77, 22.06],
   ];
-  return buildFullStadiumRingGeometry(profile);
+  return buildFullStadiumRingGeometry(profile, 0.1, 0.5);
 }
 
 function buildRoofTrussMatrices(): THREE.Matrix4[] {
@@ -750,7 +835,9 @@ function buildRoofTrussMatrices(): THREE.Matrix4[] {
 
   const ringChords: Array<[number, number, number]> = [
     [4.15, 23.35, 0.28],
+    [8.9, 23.76, 0.18],
     [13.6, 24.15, 0.24],
+    [18.3, 24.64, 0.18],
     [23.0, 25.15, 0.28],
   ];
 
@@ -768,6 +855,38 @@ function buildRoofTrussMatrices(): THREE.Matrix4[] {
         thick,
         thick
       );
+    }
+  }
+
+  // Diagonal cross-bracing tension X-rods between adjacent straight trusses (mid & outer bays)
+  const braceBays: Array<[number, number]> = [
+    [4.6, 12.8],
+    [12.8, 21.8],
+  ];
+  for (const sideZ of [-1, 1] as const) {
+    const zBase = sideZ * (BOWL_CORNER_Z + BOWL_INNER_RADIUS);
+    for (let x = -40; x < 40; x += 10) {
+      for (const [d0, d1] of braceBays) {
+        const y0 = botYInner + (botYOuter - botYInner) * ((d0 - dInner) / (dOuter - dInner));
+        const y1 = botYInner + (botYOuter - botYInner) * ((d1 - dInner) / (dOuter - dInner));
+        const z0 = zBase + sideZ * d0;
+        const z1 = zBase + sideZ * d1;
+        addBeam(x, y0, z0, x + 10, y1, z1, 0.055, 0.055);
+        addBeam(x + 10, y0, z0, x, y1, z1, 0.055, 0.055);
+      }
+    }
+  }
+  for (const sideX of [-1, 1] as const) {
+    const xBase = sideX * (BOWL_CORNER_X + BOWL_INNER_RADIUS);
+    for (let z = -20; z < 20; z += 10) {
+      for (const [d0, d1] of braceBays) {
+        const y0 = botYInner + (botYOuter - botYInner) * ((d0 - dInner) / (dOuter - dInner));
+        const y1 = botYInner + (botYOuter - botYInner) * ((d1 - dInner) / (dOuter - dInner));
+        const x0 = xBase + sideX * d0;
+        const x1 = xBase + sideX * d1;
+        addBeam(x0, y0, z, x1, y1, z + 10, 0.055, 0.055);
+        addBeam(x0, y0, z + 10, x1, y1, z, 0.055, 0.055);
+      }
     }
   }
 
@@ -1807,6 +1926,7 @@ const TeamDugoutAssembly: React.FC<{
   label: string;
   technicalApronTex: THREE.CanvasTexture;
 }> = React.memo(({ centerX, kit, label, technicalApronTex }) => {
+  const bottleSide = label === 'home' ? 1 : -1;
   return (
     <group name={`dugout_${label}`} position={[centerX, 0, 0]}>
       {/* Woven-Track Blue/Charcoal Synthetic Technical Area Apron (z = -35.42 .. -37.24) */}
@@ -1852,81 +1972,185 @@ const TeamDugoutAssembly: React.FC<{
 
       {/* Dugout Rubberized Deck Plinth (z = -37.2 .. -39.45) */}
       <mesh position={[0, 0.035, -38.35]} receiveShadow>
-        <boxGeometry args={[8.8, 0.07, 2.25]} />
-        <meshStandardMaterial color="#111827" roughness={0.78} metalness={0.18} />
+        <boxGeometry args={[8.9, 0.07, 2.28]} />
+        <meshStandardMaterial color="#101622" roughness={0.76} metalness={0.2} />
       </mesh>
-      <mesh position={[0, 0.072, -37.26]}>
-        <boxGeometry args={[8.8, 0.015, 0.08]} />
+      {/* Recessed Aluminum Step Nosing & Subtle Warm-Up Bench Edge LED Lighting Strip */}
+      <mesh position={[0, 0.072, -37.24]}>
+        <boxGeometry args={[8.86, 0.016, 0.06]} />
+        <meshStandardMaterial color="#475569" metalness={0.82} roughness={0.3} />
+      </mesh>
+      <mesh position={[0, 0.068, -37.21]}>
+        <boxGeometry args={[8.72, 0.014, 0.025]} />
         <meshStandardMaterial
           color={kit.primary}
           emissive={kit.primary}
-          emissiveIntensity={0.6}
+          emissiveIntensity={0.85}
+          toneMapped={false}
+        />
+      </mesh>
+      {/* Warm under-lip downward courtesy illumination strip along front bench riser */}
+      <mesh position={[0, 0.024, -37.205]}>
+        <boxGeometry args={[8.2, 0.01, 0.018]} />
+        <meshStandardMaterial
+          color="#ffe4b5"
+          emissive="#fbbf24"
+          emissiveIntensity={0.62}
         />
       </mesh>
 
-      {/* Rear Bench Steel Frame Beam & Side Glazed Windscreens */}
+      {/* Rear Bench Steel Frame Beam & Side Glazed Arch Ribs */}
       <mesh position={[0, 0.42, -38.92]}>
-        <boxGeometry args={[8.1, 0.12, 0.14]} />
-        <meshStandardMaterial color="#1e293b" metalness={0.72} roughness={0.34} />
+        <boxGeometry args={[8.25, 0.12, 0.14]} />
+        <meshStandardMaterial color="#243144" metalness={0.78} roughness={0.32} />
       </mesh>
-      {([-4.35, 0, 4.35] as const).map((rx) => (
+      <mesh position={[0, 0.14, -39.26]}>
+        <boxGeometry args={[8.75, 0.16, 0.14]} />
+        <meshStandardMaterial color="#1e293b" metalness={0.72} roughness={0.38} />
+      </mesh>
+      {([-4.36, -2.18, 0, 2.18, 4.36] as const).map((rx) => (
         <mesh
           key={`rib_${rx}`}
           position={[rx, 1.12, -38.35]}
           rotation={[0, 0, Math.PI * 0.5]}
           castShadow
         >
-          <torusGeometry args={[1.08, 0.04, 8, 18, Math.PI]} />
-          <meshStandardMaterial color="#334155" metalness={0.78} roughness={0.3} />
+          <torusGeometry args={[1.08, Math.abs(rx) > 4 ? 0.044 : 0.026, 8, 22, Math.PI]} />
+          <meshStandardMaterial color="#3b495e" metalness={0.84} roughness={0.26} />
+        </mesh>
+      ))}
+      {/* Tinted Smoked Polycarbonate Side Windscreen Glazing */}
+      {([-4.36, 4.36] as const).map((sx) => (
+        <mesh key={`wind_${sx}`} position={[sx, 1.1, -38.38]} rotation={[0, Math.PI * 0.5, 0]}>
+          <circleGeometry args={[1.04, 18, 0, Math.PI]} />
+          <meshPhysicalMaterial
+            color="#6f90b5"
+            transparent
+            opacity={0.26}
+            roughness={0.08}
+            metalness={0.14}
+            clearcoat={1.0}
+            clearcoatRoughness={0.06}
+            side={THREE.DoubleSide}
+            depthWrite={false}
+          />
         </mesh>
       ))}
 
-      {/* 7 Contoured Padded Bucket Bench Seats */}
+      {/* 7 Sculpted Padded Racing-Style Bucket Seats with Headrest Bolsters & Metal Armrests */}
       {BENCH_SEAT_OFFSETS.map((sx) => (
         <group key={`seat_${sx}`} position={[sx, 0, -38.42]}>
-          {/* Pedestal post */}
+          {/* Pedestal post & bolted floor flange */}
+          <mesh position={[0, 0.075, 0]}>
+            <cylinderGeometry args={[0.11, 0.125, 0.03, 10]} />
+            <meshStandardMaterial color="#334155" metalness={0.78} roughness={0.34} />
+          </mesh>
           <mesh position={[0, 0.25, 0]}>
-            <cylinderGeometry args={[0.032, 0.038, 0.42, 8]} />
-            <meshStandardMaterial color="#1e293b" metalness={0.7} roughness={0.35} />
+            <cylinderGeometry args={[0.032, 0.04, 0.4, 8]} />
+            <meshStandardMaterial color="#1e293b" metalness={0.75} roughness={0.32} />
           </mesh>
-          {/* Base cushion */}
-          <mesh position={[0, 0.48, 0.1]} castShadow>
-            <boxGeometry args={[0.52, 0.09, 0.46]} />
-            <meshStandardMaterial color="#0f172a" roughness={0.55} />
+          {/* Base cushion + raised thigh side bolsters */}
+          <mesh position={[0, 0.47, 0.1]} castShadow>
+            <boxGeometry args={[0.5, 0.085, 0.45]} />
+            <meshStandardMaterial color="#121826" roughness={0.56} metalness={0.08} />
           </mesh>
-          {/* Contoured backrest */}
-          <mesh position={[0, 0.84, -0.1]} rotation={[-0.12, 0, 0]} castShadow>
-            <boxGeometry args={[0.5, 0.66, 0.09]} />
-            <meshStandardMaterial color="#0f172a" roughness={0.52} />
+          <mesh position={[-0.22, 0.5, 0.11]}>
+            <boxGeometry args={[0.075, 0.095, 0.44]} />
+            <meshStandardMaterial color="#1c2536" roughness={0.52} metalness={0.06} />
           </mesh>
-          {/* Team color upper headrest accent & side bolster */}
-          <mesh position={[0, 1.13, -0.13]} rotation={[-0.12, 0, 0]}>
-            <boxGeometry args={[0.38, 0.16, 0.1]} />
-            <meshStandardMaterial color={kit.primary} roughness={0.45} />
+          <mesh position={[0.22, 0.5, 0.11]}>
+            <boxGeometry args={[0.075, 0.095, 0.44]} />
+            <meshStandardMaterial color="#1c2536" roughness={0.52} metalness={0.06} />
           </mesh>
-          <mesh position={[-0.24, 0.78, -0.04]} rotation={[-0.12, 0, 0]}>
-            <boxGeometry args={[0.06, 0.48, 0.12]} />
-            <meshStandardMaterial color={kit.secondary} roughness={0.5} />
+          {/* Brushed metal armrest frames & padded tops */}
+          {([-0.285, 0.285] as const).map((ax) => (
+            <group key={`arm_${ax}`} position={[ax, 0, 0.06]}>
+              <mesh position={[0, 0.56, -0.06]}>
+                <boxGeometry args={[0.025, 0.22, 0.04]} />
+                <meshStandardMaterial color="#475569" metalness={0.85} roughness={0.28} />
+              </mesh>
+              <mesh position={[0, 0.66, 0.04]}>
+                <boxGeometry args={[0.048, 0.032, 0.28]} />
+                <meshStandardMaterial color="#0f172a" roughness={0.62} />
+              </mesh>
+            </group>
+          ))}
+          {/* Sculpted reclining racing backrest shell */}
+          <mesh position={[0, 0.82, -0.1]} rotation={[-0.14, 0, 0]} castShadow>
+            <boxGeometry args={[0.48, 0.64, 0.085]} />
+            <meshStandardMaterial color="#101622" roughness={0.52} metalness={0.12} />
           </mesh>
-          <mesh position={[0.24, 0.78, -0.04]} rotation={[-0.12, 0, 0]}>
-            <boxGeometry args={[0.06, 0.48, 0.12]} />
-            <meshStandardMaterial color={kit.secondary} roughness={0.5} />
+          {/* Lumbar ribbed cushion pad */}
+          <mesh position={[0, 0.68, -0.048]} rotation={[-0.14, 0, 0]}>
+            <boxGeometry args={[0.34, 0.22, 0.036]} />
+            <meshStandardMaterial color="#1d2638" roughness={0.64} />
           </mesh>
+          {/* Club color upper headrest pillow & sculpted racing wing bolsters */}
+          <mesh position={[0, 1.15, -0.14]} rotation={[-0.14, 0, 0]}>
+            <boxGeometry args={[0.34, 0.19, 0.095]} />
+            <meshStandardMaterial color={kit.primary} roughness={0.46} />
+          </mesh>
+          <mesh position={[-0.23, 0.82, -0.035]} rotation={[-0.14, 0.22, 0]}>
+            <boxGeometry args={[0.075, 0.56, 0.13]} />
+            <meshStandardMaterial color={kit.secondary} roughness={0.48} />
+          </mesh>
+          <mesh position={[0.23, 0.82, -0.035]} rotation={[-0.14, -0.22, 0]}>
+            <boxGeometry args={[0.075, 0.56, 0.13]} />
+            <meshStandardMaterial color={kit.secondary} roughness={0.48} />
+          </mesh>
+          {/* Tiny twin harness pass-through eyelets */}
+          {([-0.085, 0.085] as const).map((ex) => (
+            <mesh key={`eye_${ex}`} position={[ex, 1.03, -0.082]} rotation={[-0.14, 0, 0]}>
+              <boxGeometry args={[0.065, 0.045, 0.025]} />
+              <meshStandardMaterial color="#334155" metalness={0.78} roughness={0.32} />
+            </mesh>
+          ))}
         </group>
       ))}
 
-      {/* Curved Translucent Dugout Canopy */}
+      {/* Hydration Water Bottle Crate Tucked Beside Each Bench */}
+      <group position={[bottleSide * 3.92, 0.07, -37.82]}>
+        <mesh position={[0, 0.085, 0]} castShadow receiveShadow>
+          <boxGeometry args={[0.42, 0.17, 0.3]} />
+          <meshStandardMaterial color="#1e293b" roughness={0.62} metalness={0.22} />
+        </mesh>
+        {([-0.11, 0, 0.11] as const).map((bx) =>
+          ([-0.065, 0.065] as const).map((bz) => (
+            <group key={`bot_${bx}_${bz}`} position={[bx, 0.19, bz]}>
+              <mesh>
+                <cylinderGeometry args={[0.032, 0.034, 0.19, 8]} />
+                <meshPhysicalMaterial
+                  color="#bae6fd"
+                  transparent
+                  opacity={0.62}
+                  roughness={0.14}
+                  clearcoat={0.8}
+                />
+              </mesh>
+              <mesh position={[0, 0.11, 0]}>
+                <cylinderGeometry args={[0.016, 0.024, 0.036, 8]} />
+                <meshStandardMaterial color={kit.primary} roughness={0.45} />
+              </mesh>
+            </group>
+          ))
+        )}
+      </group>
+
+      {/* Curved Tinted Polycarbonate Rain Hood Catching Stadium IBL */}
       <mesh
         position={[0, 1.12, -38.35]}
         rotation={[0, 0, Math.PI * 0.5]}
       >
-        <cylinderGeometry args={[1.08, 1.08, 8.75, 18, 1, true, -Math.PI * 0.45, Math.PI * 0.92]} />
-        <meshStandardMaterial
-          color="#b8dcff"
+        <cylinderGeometry args={[1.08, 1.08, 8.76, 22, 1, true, -Math.PI * 0.45, Math.PI * 0.92]} />
+        <meshPhysicalMaterial
+          color="#9ec5ea"
           transparent
-          opacity={0.32}
-          roughness={0.14}
-          metalness={0.22}
+          opacity={0.3}
+          roughness={0.08}
+          metalness={0.16}
+          clearcoat={1.0}
+          clearcoatRoughness={0.06}
+          reflectivity={0.92}
           side={THREE.DoubleSide}
           depthWrite={false}
         />
@@ -1934,11 +2158,19 @@ const TeamDugoutAssembly: React.FC<{
 
       {/* Dugout Front Header Fascia Trim */}
       <mesh position={[0, 2.04, -37.42]}>
-        <boxGeometry args={[8.75, 0.08, 0.08]} />
+        <boxGeometry args={[8.76, 0.075, 0.08]} />
+        <meshStandardMaterial
+          color="#1e293b"
+          metalness={0.78}
+          roughness={0.28}
+        />
+      </mesh>
+      <mesh position={[0, 2.025, -37.375]}>
+        <boxGeometry args={[8.68, 0.032, 0.02]} />
         <meshStandardMaterial
           color={kit.primary}
           emissive={kit.primary}
-          emissiveIntensity={0.85}
+          emissiveIntensity={0.88}
         />
       </mesh>
     </group>
@@ -1949,105 +2181,442 @@ TeamDugoutAssembly.displayName = 'TeamDugoutAssembly';
 const PlayersTunnelPortal: React.FC<{
   homeAccent: string;
   statusAccent: string;
-}> = React.memo(({ homeAccent, statusAccent }) => {
-  return (
-    <group name="players_tunnel_portal">
-      {/* Rubberized Matchday Tunnel Runway Carpet (z = -35.8 .. -41.9) */}
-      <mesh position={[0, 0.004, -38.85]} receiveShadow>
-        <boxGeometry args={[4.2, 0.008, 6.1]} />
-        <meshStandardMaterial color="#111827" roughness={0.85} />
-      </mesh>
-      <mesh position={[0, 0.009, -38.85]}>
-        <boxGeometry args={[2.3, 0.006, 6.0]} />
-        <meshStandardMaterial color={homeAccent} roughness={0.72} />
-      </mesh>
+  concreteTex: THREE.CanvasTexture;
+  concreteRoughTex: THREE.CanvasTexture;
+  concreteNormalTex: THREE.CanvasTexture;
+  sponsorWallTex: THREE.CanvasTexture;
+  headerSignTex: THREE.CanvasTexture;
+}> = React.memo(
+  ({
+    homeAccent,
+    statusAccent,
+    concreteTex,
+    concreteRoughTex,
+    concreteNormalTex,
+    sponsorWallTex,
+    headerSignTex,
+  }) => {
+    return (
+      <group name="players_tunnel_portal">
+        {/* Rubberized Matchday Tunnel Runway Carpet (z = -35.8 .. -43.2) */}
+        <mesh position={[0, 0.004, -39.5]} receiveShadow>
+          <boxGeometry args={[4.4, 0.008, 7.4]} />
+          <meshStandardMaterial color="#101622" roughness={0.85} />
+        </mesh>
+        <mesh position={[0, 0.009, -39.5]}>
+          <boxGeometry args={[2.35, 0.006, 7.2]} />
+          <meshStandardMaterial color={homeAccent} roughness={0.74} />
+        </mesh>
+        {/* Warm Interior Tungsten Light Spill Pool on Pitchside Runway */}
+        <mesh position={[0, 0.011, -38.85]} rotation={[-Math.PI * 0.5, 0, 0]}>
+          <planeGeometry args={[3.9, 3.8]} />
+          <meshBasicMaterial
+            color="#ffcb80"
+            transparent
+            opacity={0.14}
+            blending={THREE.AdditiveBlending}
+            depthWrite={false}
+          />
+        </mesh>
 
-      {/* Concrete Tunnel Vestibule Framing Extending From Portal [0,0,-39.4] to Stand Wall (-42.0) */}
-      <mesh position={[-2.42, 1.48, -40.7]} castShadow receiveShadow>
-        <boxGeometry args={[0.56, 2.96, 2.65]} />
-        <meshStandardMaterial color="#182233" roughness={0.82} />
-      </mesh>
-      <mesh position={[2.42, 1.48, -40.7]} castShadow receiveShadow>
-        <boxGeometry args={[0.56, 2.96, 2.65]} />
-        <meshStandardMaterial color="#182233" roughness={0.82} />
-      </mesh>
-      <mesh position={[0, 2.86, -40.7]} castShadow receiveShadow>
-        <boxGeometry args={[5.4, 0.48, 2.65]} />
-        <meshStandardMaterial color="#162030" roughness={0.82} />
-      </mesh>
+        {/* Subtle Localized Warm Interior Point Light Spilling onto Concrete Framing & Carpet */}
+        <pointLight
+          position={[0, 2.25, -40.35]}
+          color="#ffd08f"
+          intensity={5.5}
+          distance={9.5}
+          decay={2}
+        />
 
-      {/* Recessed Deep Dark Interior Corridor Backing */}
-      <mesh position={[0, 1.35, -41.88]}>
-        <planeGeometry args={[4.35, 2.65]} />
-        <meshBasicMaterial color="#03050a" />
-      </mesh>
-      <mesh position={[-2.12, 1.35, -40.65]} rotation={[0, Math.PI * 0.5, 0]}>
-        <planeGeometry args={[2.5, 2.65]} />
-        <meshStandardMaterial color="#090e18" roughness={0.9} />
-      </mesh>
-      <mesh position={[2.12, 1.35, -40.65]} rotation={[0, -Math.PI * 0.5, 0]}>
-        <planeGeometry args={[2.5, 2.65]} />
-        <meshStandardMaterial color="#090e18" roughness={0.9} />
-      </mesh>
+        {/* Sleek Brushed Steel Pitchside Safety Railings Flanking Tunnel Exit */}
+        {([-2.22, 2.22] as const).map((rx) => (
+          <group key={`trail_${rx}`} position={[rx, 0, -37.6]}>
+            {/* Top horizontal handrail */}
+            <mesh position={[0, 0.96, 0]} rotation={[Math.PI * 0.5, 0, 0]}>
+              <cylinderGeometry args={[0.028, 0.028, 3.55, 8]} />
+              <meshStandardMaterial color="#94a3b8" metalness={0.88} roughness={0.24} />
+            </mesh>
+            {/* Mid safety bar */}
+            <mesh position={[0, 0.52, 0]} rotation={[Math.PI * 0.5, 0, 0]}>
+              <cylinderGeometry args={[0.018, 0.018, 3.55, 8]} />
+              <meshStandardMaterial color="#64748b" metalness={0.85} roughness={0.3} />
+            </mesh>
+            {/* Vertical stanchion posts */}
+            {([-1.65, -0.55, 0.55, 1.65] as const).map((pz) => (
+              <mesh key={`post_${pz}`} position={[0, 0.48, pz]} castShadow>
+                <cylinderGeometry args={[0.026, 0.032, 0.96, 8]} />
+                <meshStandardMaterial color="#64748b" metalness={0.85} roughness={0.28} />
+              </mesh>
+            ))}
+          </group>
+        ))}
 
-      {/* Glowing Interior Tunnel Ceiling Downlight Slats */}
-      {([-39.9, -40.65, -41.4] as const).map((tz, i) => (
-        <mesh key={`t_light_${i}`} position={[0, 2.58, tz]}>
-          <boxGeometry args={[2.6, 0.04, 0.14]} />
+        {/* Weathered Concrete Tunnel Vestibule Framing Extending Deeper Into Stand */}
+        <mesh position={[-2.48, 1.54, -41.35]} castShadow receiveShadow>
+          <boxGeometry args={[0.62, 3.08, 3.95]} />
           <meshStandardMaterial
-            color="#e0f2fe"
-            emissive="#7dd3fc"
-            emissiveIntensity={1.6}
+            map={concreteTex}
+            roughnessMap={concreteRoughTex}
+            normalMap={concreteNormalTex}
+            normalScale={new THREE.Vector2(0.75, 0.75)}
+            color="#8a96a8"
+            roughness={0.92}
+            metalness={0.05}
+          />
+        </mesh>
+        <mesh position={[2.48, 1.54, -41.35]} castShadow receiveShadow>
+          <boxGeometry args={[0.62, 3.08, 3.95]} />
+          <meshStandardMaterial
+            map={concreteTex}
+            roughnessMap={concreteRoughTex}
+            normalMap={concreteNormalTex}
+            normalScale={new THREE.Vector2(0.75, 0.75)}
+            color="#8a96a8"
+            roughness={0.92}
+            metalness={0.05}
+          />
+        </mesh>
+        <mesh position={[0, 3.0, -41.35]} castShadow receiveShadow>
+          <boxGeometry args={[5.58, 0.62, 3.95]} />
+          <meshStandardMaterial
+            map={concreteTex}
+            roughnessMap={concreteRoughTex}
+            normalMap={concreteNormalTex}
+            normalScale={new THREE.Vector2(0.75, 0.75)}
+            color="#7d899a"
+            roughness={0.92}
+            metalness={0.05}
+          />
+        </mesh>
+
+        {/* Overhead Illuminated Tunnel Archway Signage Mounted on Lintel */}
+        <mesh position={[0, 3.02, -39.34]}>
+          <boxGeometry args={[4.45, 0.72, 0.08]} />
+          <meshStandardMaterial color="#0b111d" metalness={0.68} roughness={0.35} />
+        </mesh>
+        <mesh position={[0, 3.02, -39.295]}>
+          <planeGeometry args={[4.28, 0.64]} />
+          <meshStandardMaterial
+            map={headerSignTex}
+            emissive="#ffffff"
+            emissiveMap={headerSignTex}
+            emissiveIntensity={0.85}
+            roughness={0.22}
+          />
+        </mesh>
+
+        {/* Deeper Recessed Sponsor-Lit Interior Corridor Walls */}
+        <mesh position={[0, 1.38, -43.2]}>
+          <planeGeometry args={[4.38, 2.76]} />
+          <meshBasicMaterial color="#06080d" />
+        </mesh>
+        <mesh position={[-2.14, 1.38, -41.3]} rotation={[0, Math.PI * 0.5, 0]}>
+          <planeGeometry args={[3.75, 2.68]} />
+          <meshStandardMaterial
+            map={sponsorWallTex}
+            emissive="#ffdfa8"
+            emissiveMap={sponsorWallTex}
+            emissiveIntensity={0.28}
+            roughness={0.68}
+          />
+        </mesh>
+        <mesh position={[2.14, 1.38, -41.3]} rotation={[0, -Math.PI * 0.5, 0]}>
+          <planeGeometry args={[3.75, 2.68]} />
+          <meshStandardMaterial
+            map={sponsorWallTex}
+            emissive="#ffdfa8"
+            emissiveMap={sponsorWallTex}
+            emissiveIntensity={0.28}
+            roughness={0.68}
+          />
+        </mesh>
+
+        {/* Warm Interior Tunnel Ceiling Downlight Slats */}
+        {([-39.85, -40.75, -41.65, -42.55] as const).map((tz, i) => (
+          <mesh key={`t_light_${i}`} position={[0, 2.66, tz]}>
+            <boxGeometry args={[2.75, 0.045, 0.16]} />
+            <meshStandardMaterial
+              color="#fff4db"
+              emissive="#ffd28a"
+              emissiveIntensity={i < 2 ? 1.85 : 1.15}
+              toneMapped={false}
+            />
+          </mesh>
+        ))}
+
+        {/* Glowing Tunnel LED Arch Frame Right at [0, 0, -39.4] */}
+        <mesh position={[-2.16, 1.38, -39.38]}>
+          <boxGeometry args={[0.09, 2.76, 0.11]} />
+          <meshStandardMaterial
+            color={statusAccent}
+            emissive={statusAccent}
+            emissiveIntensity={1.7}
             toneMapped={false}
           />
         </mesh>
+        <mesh position={[2.16, 1.38, -39.38]}>
+          <boxGeometry args={[0.09, 2.76, 0.11]} />
+          <meshStandardMaterial
+            color={statusAccent}
+            emissive={statusAccent}
+            emissiveIntensity={1.7}
+            toneMapped={false}
+          />
+        </mesh>
+        <mesh position={[0, 2.7, -39.38]}>
+          <boxGeometry args={[4.42, 0.095, 0.12]} />
+          <meshStandardMaterial
+            color={statusAccent}
+            emissive={statusAccent}
+            emissiveIntensity={1.8}
+            toneMapped={false}
+          />
+        </mesh>
+
+        {/* Retractable Tinted Accordion Canopy Over Tunnel Mouth */}
+        <mesh position={[0, 1.48, -38.78]} rotation={[Math.PI * 0.5, 0, 0]}>
+          <cylinderGeometry args={[2.14, 2.14, 1.24, 18, 1, true, -Math.PI * 0.5, Math.PI]} />
+          <meshPhysicalMaterial
+            color="#c3d4e8"
+            transparent
+            opacity={0.28}
+            roughness={0.14}
+            clearcoat={0.75}
+            side={THREE.DoubleSide}
+            depthWrite={false}
+          />
+        </mesh>
+      </group>
+    );
+  }
+);
+PlayersTunnelPortal.displayName = 'PlayersTunnelPortal';
+
+/**
+ * Subtle overhead diagonal Spider-Cam tension cable rig with a small gliding gimbal pod.
+ * Strictly anchored at y = 23.0m and gliding at y = 18.6..20.2m so zero broadcast camera sightline occlusion.
+ */
+const OverheadSpiderCamRig: React.FC = React.memo(() => {
+  const podRef = useRef<THREE.Group>(null);
+  const cableRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const anchors = useMemo<Array<THREE.Vector3>>(
+    () => [
+      new THREE.Vector3(-58, 22.9, -37),
+      new THREE.Vector3(58, 22.9, -37),
+      new THREE.Vector3(58, 22.9, 37),
+      new THREE.Vector3(-58, 22.9, 37),
+    ],
+    []
+  );
+  const tmpPod = useMemo(() => new THREE.Vector3(), []);
+  const tmpDir = useMemo(() => new THREE.Vector3(), []);
+  const tmpMid = useMemo(() => new THREE.Vector3(), []);
+  const tmpQuat = useMemo(() => new THREE.Quaternion(), []);
+
+  useFrame(({ clock }) => {
+    const t = clock.getElapsedTime() * 0.14;
+    // Gentle diagonal figure-eight high above the midfield/far side (strictly y >= 18.6m)
+    const px = Math.sin(t) * 20.0;
+    const pz = Math.sin(t * 2.0) * 10.5 - 3.0;
+    const py = 19.35 + Math.cos(t * 1.5) * 0.75;
+    tmpPod.set(px, py, pz);
+
+    if (podRef.current) {
+      podRef.current.position.copy(tmpPod);
+      podRef.current.rotation.y = Math.atan2(-px, -pz) * 0.15;
+    }
+
+    for (let i = 0; i < 4; i++) {
+      const cable = cableRefs.current[i];
+      if (!cable) continue;
+      const anchor = anchors[i];
+      tmpDir.subVectors(anchor, tmpPod);
+      const len = tmpDir.length();
+      if (len < 0.1) continue;
+      tmpMid.addVectors(tmpPod, anchor).multiplyScalar(0.5);
+      tmpDir.multiplyScalar(1 / len);
+      tmpQuat.setFromUnitVectors(Y_AXIS, tmpDir);
+      cable.position.copy(tmpMid);
+      cable.quaternion.copy(tmpQuat);
+      cable.scale.set(1, len, 1);
+    }
+  });
+
+  return (
+    <group name="spider_cam_overhead_rig">
+      {anchors.map((_, idx) => (
+        <mesh
+          key={`scable_${idx}`}
+          ref={(el) => {
+            cableRefs.current[idx] = el;
+          }}
+          frustumCulled={false}
+        >
+          <cylinderGeometry args={[0.018, 0.018, 1, 5]} />
+          <meshStandardMaterial color="#334155" metalness={0.78} roughness={0.35} />
+        </mesh>
       ))}
-
-      {/* Glowing Tunnel LED Arch Frame Right at [0, 0, -39.4] */}
-      <mesh position={[-2.16, 1.38, -39.38]}>
-        <boxGeometry args={[0.1, 2.76, 0.12]} />
-        <meshStandardMaterial
-          color={statusAccent}
-          emissive={statusAccent}
-          emissiveIntensity={1.85}
-          toneMapped={false}
-        />
-      </mesh>
-      <mesh position={[2.16, 1.38, -39.38]}>
-        <boxGeometry args={[0.1, 2.76, 0.12]} />
-        <meshStandardMaterial
-          color={statusAccent}
-          emissive={statusAccent}
-          emissiveIntensity={1.85}
-          toneMapped={false}
-        />
-      </mesh>
-      <mesh position={[0, 2.72, -39.38]}>
-        <boxGeometry args={[4.42, 0.12, 0.14]} />
-        <meshStandardMaterial
-          color={statusAccent}
-          emissive={statusAccent}
-          emissiveIntensity={1.95}
-          toneMapped={false}
-        />
-      </mesh>
-
-      {/* Retractable Translucent Accordion Canopy Over Tunnel Mouth */}
-      <mesh position={[0, 1.48, -38.85]} rotation={[Math.PI * 0.5, 0, 0]}>
-        <cylinderGeometry args={[2.12, 2.12, 1.15, 18, 1, true, -Math.PI * 0.5, Math.PI]} />
-        <meshStandardMaterial
-          color="#cbd5e1"
-          transparent
-          opacity={0.26}
-          roughness={0.2}
-          side={THREE.DoubleSide}
-          depthWrite={false}
-        />
-      </mesh>
+      <group ref={podRef} position={[0, 19.35, -3]}>
+        {/* Outer carbon stabilizing hoop */}
+        <mesh rotation={[Math.PI * 0.5, 0, 0]}>
+          <torusGeometry args={[0.52, 0.032, 6, 16]} />
+          <meshStandardMaterial color="#1e293b" metalness={0.75} roughness={0.32} />
+        </mesh>
+        {/* Central camera dolly housing */}
+        <mesh position={[0, 0.08, 0]}>
+          <boxGeometry args={[0.42, 0.24, 0.42]} />
+          <meshStandardMaterial color="#0f172a" metalness={0.65} roughness={0.38} />
+        </mesh>
+        {/* Suspended gyro-stabilized camera head */}
+        <mesh position={[0, -0.18, 0]}>
+          <sphereGeometry args={[0.14, 8, 8]} />
+          <meshStandardMaterial color="#111827" metalness={0.72} roughness={0.28} />
+        </mesh>
+        {/* Subtle live tally indicator */}
+        <mesh position={[0, -0.18, 0.145]}>
+          <sphereGeometry args={[0.025, 6, 6]} />
+          <meshBasicMaterial color="#ef4444" />
+        </mesh>
+      </group>
     </group>
   );
 });
-PlayersTunnelPortal.displayName = 'PlayersTunnelPortal';
+OverheadSpiderCamRig.displayName = 'OverheadSpiderCamRig';
+
+/**
+ * Architectural bowl micro-detail:
+ * - Recessed concrete vomitory entry portals with safety handrails & warm concourse glow
+ * - Vertical structural exterior facade ribs ringing the upper bowl perimeter
+ */
+const BowlArchitecturalAccents: React.FC<{
+  concreteTex: THREE.CanvasTexture;
+  concreteRoughTex: THREE.CanvasTexture;
+}> = React.memo(({ concreteTex, concreteRoughTex }) => {
+  const vomitories = useMemo<Array<{ x: number; y: number; z: number; rotY: number }>>(() => {
+    const list: Array<{ x: number; y: number; z: number; rotY: number }> = [];
+    // Lower tier & upper tier portals aligned exactly with North & South stair aisles
+    for (const sideZ of [-1, 1] as const) {
+      for (const x of [-27.7, -8.0, 9.8, 29.4]) {
+        list.push({
+          x,
+          y: 5.55,
+          z: sideZ * (BOWL_CORNER_Z + BOWL_INNER_RADIUS + 5.1),
+          rotY: sideZ === -1 ? 0 : Math.PI,
+        });
+        list.push({
+          x,
+          y: 14.95,
+          z: sideZ * (BOWL_CORNER_Z + BOWL_INNER_RADIUS + 15.85),
+          rotY: sideZ === -1 ? 0 : Math.PI,
+        });
+      }
+    }
+    // Lower & upper tier portals aligned exactly with East & West stair aisles
+    for (const sideX of [-1, 1] as const) {
+      for (const z of [-9.7, 9.7]) {
+        list.push({
+          x: sideX * (BOWL_CORNER_X + BOWL_INNER_RADIUS + 5.1),
+          y: 5.55,
+          z,
+          rotY: sideX === -1 ? Math.PI * 0.5 : -Math.PI * 0.5,
+        });
+        list.push({
+          x: sideX * (BOWL_CORNER_X + BOWL_INNER_RADIUS + 15.85),
+          y: 14.95,
+          z,
+          rotY: sideX === -1 ? Math.PI * 0.5 : -Math.PI * 0.5,
+        });
+      }
+    }
+    return list;
+  }, []);
+
+  const ribs = useMemo<THREE.Matrix4[]>(() => {
+    const mats: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
+    const dOut = 23.62;
+    for (const sideZ of [-1, 1] as const) {
+      for (let x = -40; x <= 40; x += 10) {
+        dummy.position.set(x, 12.8, sideZ * (BOWL_CORNER_Z + BOWL_INNER_RADIUS + dOut));
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(0.62, 25.4, 0.72);
+        dummy.updateMatrix();
+        mats.push(dummy.matrix.clone());
+      }
+    }
+    for (const sideX of [-1, 1] as const) {
+      for (let z = -20; z <= 20; z += 10) {
+        dummy.position.set(sideX * (BOWL_CORNER_X + BOWL_INNER_RADIUS + dOut), 12.8, z);
+        dummy.rotation.set(0, Math.PI * 0.5, 0);
+        dummy.scale.set(0.62, 25.4, 0.72);
+        dummy.updateMatrix();
+        mats.push(dummy.matrix.clone());
+      }
+    }
+    return mats;
+  }, []);
+
+  const ribRef = useRef<THREE.InstancedMesh>(null);
+  useEffect(() => {
+    const mesh = ribRef.current;
+    if (!mesh) return;
+    for (let i = 0; i < ribs.length; i++) {
+      mesh.setMatrixAt(i, ribs[i]);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }, [ribs]);
+
+  return (
+    <group name="bowl_architectural_accents">
+      {/* Recessed Concourse Vomitory Entry Portals */}
+      {vomitories.map((v, idx) => (
+        <group key={`vom_${idx}`} position={[v.x, v.y, v.z]} rotation={[0, v.rotY, 0]}>
+          {/* Dark recessed tunnel mouth */}
+          <mesh position={[0, 0.55, 0.28]}>
+            <planeGeometry args={[2.55, 1.85]} />
+            <meshBasicMaterial color="#05080f" />
+          </mesh>
+          {/* Subtle warm concourse interior light spill glow */}
+          <mesh position={[0, 0.95, 0.295]}>
+            <planeGeometry args={[2.1, 0.34]} />
+            <meshBasicMaterial color="#fbbf24" transparent opacity={0.18} />
+          </mesh>
+          {/* Concrete side lintels & brow */}
+          <mesh position={[-1.38, 0.55, 0.44]}>
+            <boxGeometry args={[0.24, 1.98, 0.42]} />
+            <meshStandardMaterial map={concreteTex} roughnessMap={concreteRoughTex} color="#7c8799" roughness={0.92} />
+          </mesh>
+          <mesh position={[1.38, 0.55, 0.44]}>
+            <boxGeometry args={[0.24, 1.98, 0.42]} />
+            <meshStandardMaterial map={concreteTex} roughnessMap={concreteRoughTex} color="#7c8799" roughness={0.92} />
+          </mesh>
+          <mesh position={[0, 1.56, 0.46]}>
+            <boxGeometry args={[3.0, 0.24, 0.46]} />
+            <meshStandardMaterial map={concreteTex} roughnessMap={concreteRoughTex} color="#737f91" roughness={0.92} />
+          </mesh>
+          {/* Steel center safety divider rail */}
+          <mesh position={[0, 0.15, 0.58]}>
+            <boxGeometry args={[2.5, 0.05, 0.05]} />
+            <meshStandardMaterial color="#64748b" metalness={0.82} roughness={0.3} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Exterior Vertical Concrete Buttress Ribs */}
+      <instancedMesh ref={ribRef} args={[undefined, undefined, ribs.length]}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial
+          map={concreteTex}
+          roughnessMap={concreteRoughTex}
+          color="#556070"
+          roughness={0.92}
+          metalness={0.08}
+        />
+      </instancedMesh>
+    </group>
+  );
+});
+BowlArchitecturalAccents.displayName = 'BowlArchitecturalAccents';
 
 // ============================================================================
 // Stadium Jumbotron & Pitchside RRA Monitor
@@ -2715,7 +3284,7 @@ const HangingBannerMesh: React.FC<{
   spec: TierBannerSpec;
   texture: THREE.CanvasTexture;
 }> = React.memo(({ spec, texture }) => {
-  const geo = useMemo(() => new THREE.PlaneGeometry(spec.width, 1.55, 16, 4), [spec.width]);
+  const geo = useMemo(() => new THREE.PlaneGeometry(spec.width, 1.04, 16, 4), [spec.width]);
   const uniforms = useMemo(
     () => ({
       uMap: { value: texture },
@@ -2761,19 +3330,19 @@ const HangingTierBanners: React.FC<{
   const specs = useMemo<TierBannerSpec[]>(
     () => [
       // North Stand (-Z)
-      { position: [-28, 9.15, -fasciaZ], rotationY: 0, width: 10.5, label: `${homeCode} FAITHFUL`, isAway: false, phase: 0.4 },
-      { position: [0, 9.15, -fasciaZ], rotationY: 0, width: 11.2, label: 'STOCKLEY PARK', isAway: false, phase: 1.5 },
-      { position: [28, 9.15, -fasciaZ], rotationY: 0, width: 10.5, label: 'NORTH STAND', isAway: false, phase: 2.7 },
+      { position: [-28, 10.66, -fasciaZ], rotationY: 0, width: 10.5, label: `${homeCode} FAITHFUL`, isAway: false, phase: 0.4 },
+      { position: [0, 10.66, -fasciaZ], rotationY: 0, width: 11.2, label: 'STOCKLEY PARK', isAway: false, phase: 1.5 },
+      { position: [28, 10.66, -fasciaZ], rotationY: 0, width: 10.5, label: 'NORTH STAND', isAway: false, phase: 2.7 },
       // South Stand (+Z)
-      { position: [-24, 9.15, fasciaZ], rotationY: Math.PI, width: 10.2, label: `COME ON ${homeCode}`, isAway: false, phase: 3.1 },
-      { position: [4, 9.15, fasciaZ], rotationY: Math.PI, width: 9.8, label: 'SOUTH TIER', isAway: false, phase: 4.3 },
-      { position: [30, 9.15, fasciaZ], rotationY: Math.PI, width: 9.6, label: `${awayCode} AWAY`, isAway: true, phase: 5.0 },
+      { position: [-24, 10.66, fasciaZ], rotationY: Math.PI, width: 10.2, label: `COME ON ${homeCode}`, isAway: false, phase: 3.1 },
+      { position: [4, 10.66, fasciaZ], rotationY: Math.PI, width: 9.8, label: 'SOUTH TIER', isAway: false, phase: 4.3 },
+      { position: [30, 10.66, fasciaZ], rotationY: Math.PI, width: 9.6, label: `${awayCode} AWAY`, isAway: true, phase: 5.0 },
       // West Home End (-X)
-      { position: [-fasciaX, 9.15, -11], rotationY: Math.PI * 0.5, width: 10.2, label: `PRIDE OF ${homeCode}`, isAway: false, phase: 0.9 },
-      { position: [-fasciaX, 9.15, 11], rotationY: Math.PI * 0.5, width: 10.2, label: 'HOME END', isAway: false, phase: 2.2 },
+      { position: [-fasciaX, 10.66, -11], rotationY: Math.PI * 0.5, width: 10.2, label: `PRIDE OF ${homeCode}`, isAway: false, phase: 0.9 },
+      { position: [-fasciaX, 10.66, 11], rotationY: Math.PI * 0.5, width: 10.2, label: 'HOME END', isAway: false, phase: 2.2 },
       // East Away End (+X)
-      { position: [fasciaX, 9.15, -11], rotationY: -Math.PI * 0.5, width: 10.2, label: `${awayCode} ON TOUR`, isAway: true, phase: 1.8 },
-      { position: [fasciaX, 9.15, 11], rotationY: -Math.PI * 0.5, width: 10.2, label: 'AWAY END', isAway: true, phase: 3.9 },
+      { position: [fasciaX, 10.66, -11], rotationY: -Math.PI * 0.5, width: 10.2, label: `${awayCode} ON TOUR`, isAway: true, phase: 1.8 },
+      { position: [fasciaX, 10.66, 11], rotationY: -Math.PI * 0.5, width: 10.2, label: 'AWAY END', isAway: true, phase: 3.9 },
     ],
     [fasciaX, fasciaZ, homeCode, awayCode]
   );
@@ -3245,9 +3814,30 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
   const runoffTurfTex = useMemo(() => createRunoffTurfTexture(), []);
   const runoffRoughTex = useMemo(() => createRunoffTurfRoughnessTexture(), []);
   const concreteApronTex = useMemo(() => createConcreteApronTexture(), []);
+  const archConcreteTex = useMemo(() => createArchitecturalConcreteTexture(), []);
+  const archConcreteRoughTex = useMemo(() => createArchitecturalConcreteRoughnessTexture(), []);
+  const archConcreteNormalTex = useMemo(() => createArchitecturalConcreteNormalTexture(), []);
+  const galvSteelTex = useMemo(() => createGalvanizedSteelTexture(), []);
+  const galvSteelRoughTex = useMemo(() => createGalvanizedSteelRoughnessTexture(), []);
+  const galvSteelNormalTex = useMemo(() => createGalvanizedSteelNormalTexture(), []);
+  const hospitalitySuiteTextures = useMemo(() => getHospitalitySuiteTextures(), []);
   const drainageGrateXTex = useMemo(() => createDrainageGrateTexture(42), []);
   const drainageGrateZTex = useMemo(() => createDrainageGrateTexture(28), []);
   const technicalApronTex = useMemo(() => createTechnicalApronTexture(), []);
+
+  const tunnelSponsorTex = useMemo(
+    () =>
+      createTunnelSponsorWallTexture(
+        incident.homeTeam.code,
+        incident.awayTeam.code,
+        incident.homeTeam.kit.primary
+      ),
+    [incident.homeTeam.code, incident.awayTeam.code, incident.homeTeam.kit.primary]
+  );
+  const tunnelHeaderTex = useMemo(
+    () => createTunnelHeaderSignTexture(incident.homeTeam.kit.primary),
+    [incident.homeTeam.kit.primary]
+  );
 
   const netTexture = useMemo(() => createGoalNetTexture(), []);
   const flareTexture = useMemo(() => createAnamorphicFlareTexture(), []);
@@ -3310,6 +3900,9 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
   // Multi-tiered seamless bowl geometries (allocated once)
   const bowlConcreteGeo = useMemo(() => createBowlConcreteGeometry(), []);
   const roofCanopyGeo = useMemo(() => createRoofCanopyGeometry(), []);
+  const roofPolyLipGeo = useMemo(() => createRoofPolycarbonateLipGeometry(), []);
+  const hospitalitySuiteGeo = useMemo(() => createHospitalitySuiteRibbonGeometry(), []);
+  const hospitalityGlassGeo = useMemo(() => createHospitalitySuiteGlassGeometry(), []);
   const fasciaRibbonGeo = useMemo(() => createFasciaRibbonGeometry(), []);
   const catwalkBeamGeo = useMemo(() => createCatwalkBeamGeometry(), []);
   const catwalkLedGeo = useMemo(() => createCatwalkLedStripGeometry(), []);
@@ -3631,48 +4224,68 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     const awayPrimary = new THREE.Color(incident.awayTeam.kit.primary);
     const awaySecondary = new THREE.Color(incident.awayTeam.kit.secondary);
 
+    const muteClubColor = (c: THREE.Color, satScale = 0.68, lightScale = 0.86): THREE.Color => {
+      const out = c.clone();
+      const hsl = { h: 0, s: 0, l: 0 };
+      out.getHSL(hsl);
+      out.setHSL(hsl.h, Math.min(0.62, hsl.s * satScale), Math.max(0.08, Math.min(0.68, hsl.l * lightScale)));
+      return out;
+    };
+
+    const homePrimaryMuted = muteClubColor(homePrimary, 0.72, 0.86);
+    const homeSecondaryMuted = muteClubColor(homeSecondary, 0.64, 0.8);
+    const awayPrimaryMuted = muteClubColor(awayPrimary, 0.72, 0.86);
+    const awaySecondaryMuted = muteClubColor(awaySecondary, 0.64, 0.8);
+
     const neutralJackets = [
-      new THREE.Color('#1e293b'), // slate navy
-      new THREE.Color('#334155'), // charcoal
-      new THREE.Color('#0f172a'), // black parka
-      new THREE.Color('#475569'), // stone grey
-      new THREE.Color('#2c352f'), // dark olive jacket
-      new THREE.Color('#3b2c2a'), // dark brown coat
+      new THREE.Color('#161e2c'), // dark navy parka
+      new THREE.Color('#262f3b'), // charcoal wool coat
+      new THREE.Color('#0d121a'), // black winter jacket
+      new THREE.Color('#39434f'), // muted slate grey
+      new THREE.Color('#252f28'), // dark olive jacket
+      new THREE.Color('#38282b'), // muted burgundy-brown coat
+      new THREE.Color('#2d2520'), // dark espresso parka
+      new THREE.Color('#1d242e'), // midnight puffa
     ];
     const headTones = [
-      new THREE.Color('#e0b695'),
-      new THREE.Color('#c89872'),
-      new THREE.Color('#9c6f4b'),
-      new THREE.Color('#6f4a32'),
-      new THREE.Color('#111827'), // dark beanie/cap
-      new THREE.Color('#334155'), // grey beanie
+      new THREE.Color('#d2aa8b'),
+      new THREE.Color('#ba8e6b'),
+      new THREE.Color('#916847'),
+      new THREE.Color('#664530'),
+      new THREE.Color('#0f141c'), // dark beanie/cap
+      new THREE.Color('#29323e'), // grey beanie
+      new THREE.Color('#1f2622'), // dark olive cap
     ];
-    const hiVisYellow = new THREE.Color('#eab308');
+    const hiVisYellow = new THREE.Color('#a68b24');
 
     const pickTorsoColor = (isAwaySection: boolean, isScarfOrSteward: number): THREE.Color => {
       if (isScarfOrSteward === 2) return hiVisYellow.clone();
       const r = rng();
+      // ~50% dark winter outerwear, ~50% muted segregated club colors
       if (isAwaySection) {
-        if (r < 0.56) return awayPrimary.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.08);
-        if (r < 0.72) return awaySecondary.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.06);
-        return neutralJackets[Math.floor(rng() * neutralJackets.length)].clone();
+        if (r < 0.34) return awayPrimaryMuted.clone().offsetHSL(0, (rng() - 0.5) * 0.05, (rng() - 0.5) * 0.08);
+        if (r < 0.46) return awaySecondaryMuted.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.06);
+        if (r < 0.51) return awayPrimaryMuted.clone().lerp(awaySecondaryMuted, 0.45);
+        return neutralJackets[Math.floor(rng() * neutralJackets.length)].clone().offsetHSL(0, 0, (rng() - 0.5) * 0.04);
       }
-      if (r < 0.44) return homePrimary.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.08);
-      if (r < 0.58) return homeSecondary.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.06);
-      if (r < 0.64) return homePrimary.clone().lerp(homeSecondary, 0.45); // scarf blend
-      return neutralJackets[Math.floor(rng() * neutralJackets.length)].clone();
+      if (r < 0.31) return homePrimaryMuted.clone().offsetHSL(0, (rng() - 0.5) * 0.05, (rng() - 0.5) * 0.08);
+      if (r < 0.43) return homeSecondaryMuted.clone().offsetHSL(0, 0, (rng() - 0.5) * 0.06);
+      if (r < 0.50) return homePrimaryMuted.clone().lerp(homeSecondaryMuted, 0.45); // scarf blend
+      return neutralJackets[Math.floor(rng() * neutralJackets.length)].clone().offsetHSL(0, 0, (rng() - 0.5) * 0.04);
     };
 
     const pickHeadColor = (isAwaySection: boolean): THREE.Color => {
       if (rng() < 0.14) {
-        return isAwaySection ? awayPrimary.clone().multiplyScalar(0.85) : homePrimary.clone().multiplyScalar(0.85);
+        return isAwaySection
+          ? awayPrimaryMuted.clone().multiplyScalar(0.72)
+          : homePrimaryMuted.clone().multiplyScalar(0.72);
       }
       return headTones[Math.floor(rng() * headTones.length)].clone();
     };
 
     const pickEmptySeatColor = (isAwaySection: boolean): THREE.Color => {
-      const base = isAwaySection ? awayPrimary : homePrimary;
-      return base.clone().lerp(new THREE.Color('#1e293b'), 0.45);
+      const base = isAwaySection ? awayPrimaryMuted : homePrimaryMuted;
+      return base.clone().lerp(new THREE.Color('#131b26'), 0.58);
     };
 
     const lowerStepY = (row: number) => 2.15 + (row + 1) * 0.76;
@@ -3968,6 +4581,9 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       crowdArmsMat.dispose();
       bowlConcreteGeo.dispose();
       roofCanopyGeo.dispose();
+      roofPolyLipGeo.dispose();
+      hospitalitySuiteGeo.dispose();
+      hospitalityGlassGeo.dispose();
       fasciaRibbonGeo.dispose();
       catwalkBeamGeo.dispose();
       catwalkLedGeo.dispose();
@@ -3990,6 +4606,9 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
     crowdArmsMat,
     bowlConcreteGeo,
     roofCanopyGeo,
+    roofPolyLipGeo,
+    hospitalitySuiteGeo,
+    hospitalityGlassGeo,
     fasciaRibbonGeo,
     catwalkBeamGeo,
     catwalkLedGeo,
@@ -4422,6 +5041,11 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       <PlayersTunnelPortal
         homeAccent={incident.homeTeam.kit.primary}
         statusAccent={statusAccentHex}
+        concreteTex={archConcreteTex}
+        concreteRoughTex={archConcreteRoughTex}
+        concreteNormalTex={archConcreteNormalTex}
+        sponsorWallTex={tunnelSponsorTex}
+        headerSignTex={tunnelHeaderTex}
       />
 
       {/* Animated Scrolling Perimeter LED Ribbon Boards (North Split Around Technical & Tunnel Zone) */}
@@ -4467,9 +5091,48 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
       {/* Broadcast Pitchside Micro-Props (Coiled Cables, Field Mics, Corner Boxes & Behind-Board Gear) */}
       <PitchsideBroadcastProps />
 
-      {/* Seamless 360-Degree Multi-Tiered Bowl Geometry (4 Straight Stands + 4 Corner Quadrants) */}
+      {/* Seamless 360-Degree Multi-Tiered Weathered Architectural Concrete Bowl */}
       <mesh geometry={bowlConcreteGeo} receiveShadow>
-        <meshStandardMaterial color="#161f2f" roughness={0.86} metalness={0.08} />
+        <meshStandardMaterial
+          map={archConcreteTex}
+          roughnessMap={archConcreteRoughTex}
+          normalMap={archConcreteNormalTex}
+          normalScale={new THREE.Vector2(0.85, 0.85)}
+          color="#7f8c9f"
+          roughness={0.94}
+          metalness={0.05}
+        />
+      </mesh>
+
+      {/* Recessed Vomitory Entry Portals & Exterior Architectural Facade Buttress Ribs */}
+      <BowlArchitecturalAccents
+        concreteTex={archConcreteTex}
+        concreteRoughTex={archConcreteRoughTex}
+      />
+
+      {/* Continuous 360° Executive Hospitality Suites / Press Boxes Ribbon + Reflective Glazing */}
+      <mesh geometry={hospitalitySuiteGeo}>
+        <meshStandardMaterial
+          map={hospitalitySuiteTextures.map}
+          emissive="#ffdfa8"
+          emissiveMap={hospitalitySuiteTextures.emissiveMap}
+          emissiveIntensity={0.82}
+          roughness={0.42}
+          metalness={0.18}
+        />
+      </mesh>
+      <mesh geometry={hospitalityGlassGeo}>
+        <meshPhysicalMaterial
+          color="#9dbad8"
+          transparent
+          opacity={0.16}
+          roughness={0.08}
+          metalness={0.22}
+          clearcoat={1.0}
+          clearcoatRoughness={0.05}
+          reflectivity={0.92}
+          depthWrite={false}
+        />
       </mesh>
 
       {/* Continuous Illuminated Tier Fascia Ribbon */}
@@ -4477,37 +5140,77 @@ export const StadiumEnvironment: React.FC<StadiumEnvironmentProps> = ({
         <meshStandardMaterial
           color={incident.homeTeam.kit.primary}
           emissive={incident.homeTeam.kit.primary}
-          emissiveIntensity={0.62}
+          emissiveIntensity={0.58}
         />
       </mesh>
 
-      {/* Continuous Cantilever Roof Canopy Deck */}
+      {/* Continuous Cantilever Roof Canopy Deck (Weathered Corrugated-Tone Metal) */}
       <mesh geometry={roofCanopyGeo}>
-        <meshStandardMaterial color="#0d1524" metalness={0.48} roughness={0.55} />
+        <meshStandardMaterial
+          map={galvSteelTex}
+          roughnessMap={galvSteelRoughTex}
+          color="#324156"
+          metalness={0.58}
+          roughness={0.62}
+        />
       </mesh>
 
-      {/* Structural Roof Cantilever Trusses, Diagonal Chords & Perimeter Ring Truss */}
+      {/* Translucent Polycarbonate Leading Roof Lip Catching Floodlight Glow */}
+      <mesh geometry={roofPolyLipGeo}>
+        <meshPhysicalMaterial
+          color="#bcd8f6"
+          emissive="#8ab4e8"
+          emissiveIntensity={0.18}
+          transparent
+          opacity={0.42}
+          roughness={0.22}
+          metalness={0.14}
+          clearcoat={0.9}
+          clearcoatRoughness={0.12}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+        />
+      </mesh>
+
+      {/* Brushed Galvanized Steel Roof Cantilever Trusses, Cross-Bracing Rods & Purlins */}
       <instancedMesh
         ref={trussRef}
         args={[undefined, undefined, roofTrussMatrices.length]}
         frustumCulled={false}
       >
         <boxGeometry args={[1, 1, 1]} />
-        <meshStandardMaterial color="#273449" metalness={0.78} roughness={0.34} />
+        <meshStandardMaterial
+          map={galvSteelTex}
+          roughnessMap={galvSteelRoughTex}
+          normalMap={galvSteelNormalTex}
+          normalScale={new THREE.Vector2(0.55, 0.55)}
+          color="#8fa1b8"
+          metalness={0.86}
+          roughness={0.42}
+        />
       </instancedMesh>
 
-      {/* Illuminated Stadium Ring Catwalk (Suspended Structural Beam + Glowing LED Strip) */}
+      {/* Illuminated Stadium Ring Catwalk (Suspended Galvanized Steel Beam + Glowing LED Strip) */}
       <mesh geometry={catwalkBeamGeo}>
-        <meshStandardMaterial color="#1a2538" metalness={0.72} roughness={0.36} />
+        <meshStandardMaterial
+          map={galvSteelTex}
+          roughnessMap={galvSteelRoughTex}
+          color="#5b6d82"
+          metalness={0.82}
+          roughness={0.38}
+        />
       </mesh>
       <mesh geometry={catwalkLedGeo}>
         <meshStandardMaterial
           color={catwalkLedHex}
           emissive={catwalkLedHex}
-          emissiveIntensity={1.45}
+          emissiveIntensity={1.38}
           toneMapped={false}
         />
       </mesh>
+
+      {/* High Overhead Diagonal Spider-Cam Cable Rig (Strictly y >= 18.6m) */}
+      <OverheadSpiderCamRig />
 
       {/* Dual Live Stadium Jumbotrons (East Goal Roof & North Stand Roof) */}
       <StadiumJumbotron

@@ -142,6 +142,7 @@ export const CROWD_VERTEX_SHADER = /* glsl */ `
   varying vec3 vWorldNormal;
   varying vec3 vColor;
   varying float vLocalY;
+  varying float vTierShadow;
 
   void main() {
     float phase = aSeatMeta.x;
@@ -200,10 +201,18 @@ export const CROWD_VERTEX_SHADER = /* glsl */ `
 
     vec3 worldN = normalize(mat3(instanceMatrix) * normal);
 
+    // Ambient tier-shadow occlusion:
+    // - Lower-tier back rows tucked under the mid-tier hospitality cantilever lip (y ~ 5.8..9.6)
+    // - Upper-tier back rows receding beneath the roof canopy soffit (y ~ 15.0..20.6)
+    float lowerOverhangOcc = 1.0 - smoothstep(5.4, 9.2, instPos.y) * (1.0 - smoothstep(9.5, 11.2, instPos.y)) * 0.34;
+    float upperCanopyOcc = 1.0 - smoothstep(13.8, 20.4, instPos.y) * 0.44;
+    float tierShadow = lowerOverhangOcc * upperCanopyOcc;
+
     vWorldPos = worldPosition.xyz;
     vWorldNormal = worldN;
     vColor = aPartColor;
     vLocalY = localPos.y;
+    vTierShadow = tierShadow;
 
     gl_Position = projectionMatrix * viewMatrix * worldPosition;
   }
@@ -220,28 +229,44 @@ export const CROWD_FRAGMENT_SHADER = /* glsl */ `
   varying vec3 vWorldNormal;
   varying vec3 vColor;
   varying float vLocalY;
+  varying float vTierShadow;
 
   void main() {
     vec3 N = normalize(vWorldNormal);
     vec3 V = normalize(cameraPosition - vWorldPos);
+    float camDist = length(cameraPosition - vWorldPos);
+
+    // Natural telephoto broadcast desaturation so distant outerwear recedes softly
+    float luma = dot(vColor, vec3(0.299, 0.587, 0.114));
+    float distDesat = mix(0.22, 0.54, smoothstep(32.0, 108.0, camDist));
+    vec3 baseCol = mix(vColor, vec3(luma), distDesat);
 
     // Slight AO darkening toward lower seated lap so tiers read with crisp depth
-    float ao = mix(0.62, 1.08, clamp(vLocalY / 0.95, 0.0, 1.0));
+    float seatAo = mix(0.56, 1.06, clamp(vLocalY / 0.95, 0.0, 1.0));
+    float ao = seatAo * vTierShadow;
+
     float ndlKey = max(dot(N, uKeyLightDir), 0.0);
     float ndlFill = max(dot(N, uFillLightDir), 0.0);
-    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.5) * 0.18;
 
-    vec3 ambient = vColor * mix(0.28, 0.44, N.y * 0.5 + 0.5);
-    vec3 keyLit = vColor * vec3(0.95, 0.97, 1.0) * ndlKey * 0.92;
-    vec3 fillLit = vColor * vec3(0.75, 0.85, 1.0) * ndlFill * 0.42;
-    vec3 rimCol = vec3(0.68, 0.82, 1.0) * rim * (uPartType > 0.5 ? 1.15 : 0.7);
+    // Crisp backlit overhead floodlight rim highlight on shoulders & heads
+    float fresnel = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 2.25);
+    float topMask = smoothstep(-0.12, 0.82, N.y) * smoothstep(0.42, 0.92, vLocalY);
+    vec3 rimDir = normalize(vec3(-vWorldPos.x * 0.2, 1.0, -vWorldPos.z * 0.2));
+    float overheadMask = mix(0.45, 1.0, max(dot(N, rimDir), 0.0));
+    float rimWeight = fresnel * (0.16 + 0.28 * topMask) * overheadMask * mix(0.65, 1.0, vTierShadow);
+
+    vec3 ambient = baseCol * mix(0.24, 0.40, N.y * 0.5 + 0.5);
+    vec3 keyLit = baseCol * vec3(0.94, 0.96, 1.0) * ndlKey * 0.86;
+    vec3 fillLit = baseCol * vec3(0.72, 0.82, 0.98) * ndlFill * 0.36;
+    vec3 rimCol = vec3(0.70, 0.84, 1.0) * rimWeight * (uPartType > 0.5 ? 1.25 : 0.78);
 
     vec3 color = (ambient + keyLit + fillLit) * ao + rimCol;
 
-    // Match scene FogExp2
-    float camDist = length(cameraPosition - vWorldPos);
-    float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * camDist * camDist);
-    color = mix(color, uFogColor, clamp(fogFactor, 0.0, 1.0));
+    // Telephoto atmospheric depth haze (slightly amplified past 50m so stands melt softly)
+    float effectiveDensity = uFogDensity * mix(1.0, 1.24, smoothstep(45.0, 115.0, camDist));
+    float fogFactor = 1.0 - exp(-effectiveDensity * effectiveDensity * camDist * camDist);
+    vec3 hazeTint = mix(uFogColor, uFogColor + vec3(0.015, 0.025, 0.045), smoothstep(48.0, 110.0, camDist));
+    color = mix(color, hazeTint, clamp(fogFactor, 0.0, 1.0));
 
     gl_FragColor = vec4(color, 1.0);
     #include <tonemapping_fragment>

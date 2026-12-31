@@ -3583,4 +3583,711 @@ export function createAthleticTapeNormalMap(): THREE.CanvasTexture {
   return tex;
 }
 
+// ============================================================================
+// Architectural Stadium Bowl PBR Maps (Concrete, Steel, Hospitality, Tunnel)
+// ============================================================================
+
+/**
+ * Tileable 512x512 cast architectural concrete albedo map for stadium stands,
+ * risers, vomitory portals, and retaining walls: formwork panel seams, recessed
+ * tie-holes, subtle vertical rain runoff staining, and lower-edge AO grime.
+ */
+export function createArchitecturalConcreteTexture(): THREE.CanvasTexture {
+  const key = 'arch_concrete_albedo_512_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 512;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  const panelW = 128;
+  const panelH = 128;
+
+  for (let py = 0; py < S; py++) {
+    const panelY = Math.floor(py / panelH);
+    const ly = py % panelH;
+    // Lower edge ambient grime accumulation along each poured course
+    const edgeGrime = Math.pow(Math.max(0, 1 - ly / 26), 2.0) * 14 +
+      Math.pow(Math.max(0, (ly - (panelH - 18)) / 18), 2.0) * 8;
+    const isHSeam = ly <= 1 || ly >= panelH - 1;
+
+    for (let px = 0; px < S; px++) {
+      const panelX = Math.floor(px / panelW);
+      const lx = px % panelW;
+      const isVSeam = lx <= 1 || lx >= panelW - 1;
+
+      const panelTone = (fastHash2d(panelX + 17, panelY + 53) - 0.5) * 9;
+      const nMacro = (valueNoise2d(px * 0.025, py * 0.025) - 0.5) * 12;
+      const nMed = (valueNoise2d(px * 0.08 + 7.3, py * 0.08 + 3.1) - 0.5) * 8;
+      const nGrain = (fastHash2d(px + 227, py + 419) - 0.5) * 9;
+
+      // Vertical rain runoff staining driven by column noise + top-down fade
+      const rainCol = valueNoise2d(px * 0.055 + 11.2, panelY * 1.9);
+      const rainStreak =
+        rainCol > 0.58
+          ? ((rainCol - 0.58) / 0.42) *
+            (0.45 + 0.55 * (1 - ly / panelH)) *
+            (0.65 + 0.35 * valueNoise2d(px * 0.24, py * 0.03))
+          : 0;
+
+      // Subtle dark mineral base around horizontal formwork tie-holes (2 per row)
+      let tieDark = 0;
+      let tieWeep = 0;
+      const tieX1 = 30;
+      const tieX2 = panelW - 30;
+      const tieY = 64;
+      for (const tx of [tieX1, tieX2]) {
+        const dx = lx - tx;
+        const dy = ly - tieY;
+        const d = Math.hypot(dx, dy);
+        if (d < 4.2) {
+          tieDark = Math.max(tieDark, (1 - d / 4.2) * 28);
+        }
+        if (dy > 2 && dy < 38 && Math.abs(dx) < 3.5) {
+          const w = (1 - Math.abs(dx) / 3.5) * (1 - (dy - 2) / 36);
+          tieWeep = Math.max(tieWeep, w * 8.5);
+        }
+      }
+
+      // Cool dark slate cast-concrete base calibrated for stadium night lighting
+      let lum = 46 + panelTone + nMacro + nMed + nGrain - edgeGrime - rainStreak * 13 - tieDark - tieWeep;
+      if (isHSeam || isVSeam) {
+        lum -= 16;
+      }
+
+      // Slight cool blue-slate bias on rain streaks & warm rust hint in tie weeps
+      const r = lum * 0.90 + tieWeep * 0.35;
+      const g = lum * 0.95 + tieWeep * 0.1;
+      const b = lum * 1.07 + rainStreak * 2.5 - tieWeep * 0.2;
+
+      const idx = (py * S + px) * 4;
+      data[idx] = Math.max(8, Math.min(120, Math.round(r)));
+      data[idx + 1] = Math.max(10, Math.min(126, Math.round(g)));
+      data[idx + 2] = Math.max(13, Math.min(138, Math.round(b)));
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Tileable 512x512 roughness map matching architectural concrete formwork,
+ * matte aggregate, recessed seams, and damp vertical rain runoff streaks.
+ */
+export function createArchitecturalConcreteRoughnessTexture(): THREE.CanvasTexture {
+  const key = 'arch_concrete_rough_512_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 512;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 8);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  const panelW = 128;
+  const panelH = 128;
+
+  for (let py = 0; py < S; py++) {
+    const panelY = Math.floor(py / panelH);
+    const ly = py % panelH;
+    const isHSeam = ly <= 1 || ly >= panelH - 1;
+
+    for (let px = 0; px < S; px++) {
+      const lx = px % panelW;
+      const isVSeam = lx <= 1 || lx >= panelW - 1;
+
+      const nMed = (valueNoise2d(px * 0.07 + 3.2, py * 0.07 + 9.4) - 0.5) * 24;
+      const nGrain = (fastHash2d(px + 91, py + 317) - 0.5) * 18;
+      const rainCol = valueNoise2d(px * 0.055 + 11.2, panelY * 1.9);
+      const rainStreak =
+        rainCol > 0.58
+          ? ((rainCol - 0.58) / 0.42) * (0.45 + 0.55 * (1 - ly / panelH))
+          : 0;
+
+      // Base rough matte concrete (~0.87 = 222), damp streaks slightly tighter (~0.66 = 168)
+      let rough = 222 + nMed + nGrain - rainStreak * 50;
+      if (isHSeam || isVSeam) rough = 246;
+
+      const v = Math.max(132, Math.min(252, Math.round(rough)));
+      const idx = (py * S + px) * 4;
+      data[idx] = v;
+      data[idx + 1] = v;
+      data[idx + 2] = v;
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Tileable 512x512 normal map for architectural concrete formwork seams, tie-holes,
+ * subtle horizontal pour lines, and coarse surface aggregate.
+ */
+export function createArchitecturalConcreteNormalTexture(): THREE.CanvasTexture {
+  const key = 'arch_concrete_normal_512_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 512;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 8);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const panelW = 128;
+  const panelH = 128;
+  const height = new Float32Array(S * S);
+
+  for (let py = 0; py < S; py++) {
+    const ly = py % panelH;
+    const isHSeam = ly <= 1 || ly >= panelH - 1;
+    const boardRipple = Math.sin(py * 0.42) * 0.08;
+    for (let px = 0; px < S; px++) {
+      const lx = px % panelW;
+      const isVSeam = lx <= 1 || lx >= panelW - 1;
+      const grit = (fastHash2d(px + 17, py + 71) - 0.5) * 0.24;
+      const bump = (valueNoise2d(px * 0.09, py * 0.09) - 0.5) * 0.3;
+      let hVal = grit + bump + boardRipple;
+      if (isHSeam || isVSeam) hVal -= 1.15;
+
+      for (const tx of [30, panelW - 30]) {
+        const d = Math.hypot(lx - tx, ly - 64);
+        if (d < 4.5) hVal -= (1 - d / 4.5) * 1.4;
+      }
+      height[py * S + px] = hVal;
+    }
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let py = 0; py < S; py++) {
+    const yU = (py - 1 + S) % S;
+    const yD = (py + 1) % S;
+    for (let px = 0; px < S; px++) {
+      const xL = (px - 1 + S) % S;
+      const xR = (px + 1) % S;
+      const nx = (height[py * S + xL] - height[py * S + xR]) * 1.65;
+      const ny = (height[yU * S + px] - height[yD * S + px]) * 1.65;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      const idx = (py * S + px) * 4;
+      data[idx] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round(((ny / len) * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round(((nz / len) * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Tileable 256x256 brushed galvanized steel albedo map for roof trusses, girders,
+ * and cantilevered rafters catching stadium IBL specular sheen.
+ */
+export function createGalvanizedSteelTexture(): THREE.CanvasTexture {
+  const key = 'galv_steel_albedo_256_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let py = 0; py < S; py++) {
+    const streakRow = (fastHash2d(3, py) - 0.5) * 14;
+    const isJoint = py === 0 || py === 128;
+    for (let px = 0; px < S; px++) {
+      // Anisotropic zinc spangle + longitudinal brush streaks
+      const brush = (valueNoise2d(px * 0.04, py * 0.45) - 0.5) * 16;
+      const spangle = (valueNoise2d(Math.floor(px / 10) * 1.3, Math.floor(py / 8) * 1.7) - 0.5) * 11;
+      const fine = (fastHash2d(px + 61, py + 157) - 0.5) * 6;
+      let lum = 74 + streakRow + brush + spangle + fine;
+      if (isJoint) lum -= 24;
+
+      const idx = (py * S + px) * 4;
+      data[idx] = Math.max(24, Math.min(165, Math.round(lum * 0.88)));
+      data[idx + 1] = Math.max(28, Math.min(176, Math.round(lum * 0.96)));
+      data[idx + 2] = Math.max(36, Math.min(194, Math.round(lum * 1.12)));
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Subtle gusset plate bolts near seam lines
+  ctx.fillStyle = 'rgba(20, 28, 40, 0.7)';
+  for (const sy of [10, 118, 138, 246]) {
+    for (let bx = 18; bx < S; bx += 36) {
+      ctx.beginPath();
+      ctx.arc(bx, sy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(180, 200, 224, 0.35)';
+      ctx.beginPath();
+      ctx.arc(bx - 1, sy - 1, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(20, 28, 40, 0.7)';
+    }
+  }
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Tileable 256x256 brushed galvanized steel roughness map (0.28..0.52 range).
+ */
+export function createGalvanizedSteelRoughnessTexture(): THREE.CanvasTexture {
+  const key = 'galv_steel_rough_256_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 8);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let py = 0; py < S; py++) {
+    const isJoint = py <= 2 || Math.abs(py - 128) <= 2;
+    for (let px = 0; px < S; px++) {
+      const brush = (valueNoise2d(px * 0.05, py * 0.5) - 0.5) * 44;
+      const ox = (valueNoise2d(px * 0.06 + 8.1, py * 0.06 + 2.7) - 0.5) * 26;
+      let rough = 96 + brush + ox;
+      if (isJoint) rough += 54;
+      const v = Math.max(66, Math.min(188, Math.round(rough)));
+      const idx = (py * S + px) * 4;
+      data[idx] = v;
+      data[idx + 1] = v;
+      data[idx + 2] = v;
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Tileable 256x256 brushed galvanized steel normal map with fine brush ridges & rivets.
+ */
+export function createGalvanizedSteelNormalTexture(): THREE.CanvasTexture {
+  const key = 'galv_steel_normal_256_v1';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const S = 256;
+  const canvas = createCanvas(S, S);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.NoColorSpace, 8);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const height = new Float32Array(S * S);
+  for (let py = 0; py < S; py++) {
+    const isJoint = py <= 1 || Math.abs(py - 128) <= 1;
+    const brushRow = (fastHash2d(7, py) - 0.5) * 0.16;
+    for (let px = 0; px < S; px++) {
+      let h = brushRow + (valueNoise2d(px * 0.06, py * 0.48) - 0.5) * 0.18;
+      if (isJoint) h -= 0.7;
+      for (const sy of [10, 118, 138, 246]) {
+        const bx = ((Math.round((px - 18) / 36)) * 36 + 18 + S) % S;
+        const d = Math.hypot(px - bx, py - sy);
+        if (d < 3.4) {
+          h += (1 - d / 3.4) * 0.9;
+        }
+      }
+      height[py * S + px] = h;
+    }
+  }
+
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+  for (let py = 0; py < S; py++) {
+    const yU = (py - 1 + S) % S;
+    const yD = (py + 1) % S;
+    for (let px = 0; px < S; px++) {
+      const xL = (px - 1 + S) % S;
+      const xR = (px + 1) % S;
+      const nx = (height[py * S + xL] - height[py * S + xR]) * 1.4;
+      const ny = (height[yU * S + px] - height[yD * S + px]) * 1.4;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      const idx = (py * S + px) * 4;
+      data[idx] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round(((ny / len) * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round(((nz / len) * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = configureTexture(canvas, THREE.NoColorSpace, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Paired 1024x128 executive hospitality suite / press box ribbon textures:
+ * - albedo: warm interior walls, vertical aluminum mullions, soft glass sheen, silhouettes
+ * - emissive: warm tungsten suite glow (masked crisp by mullions & spectator silhouettes)
+ */
+function buildHospitalitySuiteCanvases(): {
+  albedo: HTMLCanvasElement;
+  emissive: HTMLCanvasElement;
+} {
+  const W = 1024;
+  const H = 128;
+  const albedo = createCanvas(W, H);
+  const emissive = createCanvas(W, H);
+  const aCtx = albedo.getContext('2d');
+  const eCtx = emissive.getContext('2d');
+  if (!aCtx || !eCtx) return { albedo, emissive };
+
+  aCtx.fillStyle = '#0c1320';
+  aCtx.fillRect(0, 0, W, H);
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, W, H);
+
+  const bays = 8;
+  const bayW = W / bays;
+
+  for (let b = 0; b < bays; b++) {
+    const x0 = b * bayW;
+    const hSeed = fastHash2d(b * 13 + 5, 29);
+    const isDimmed = hSeed < 0.16;
+    const isPressBox = b === 3;
+    const isBrightWarm = hSeed > 0.42 && !isPressBox;
+
+    // Warm interior suite backdrop gradient
+    const bgGrad = aCtx.createLinearGradient(0, 8, 0, H - 8);
+    const emGrad = eCtx.createLinearGradient(0, 8, 0, H - 8);
+
+    if (isDimmed) {
+      bgGrad.addColorStop(0, '#2a221d');
+      bgGrad.addColorStop(0.55, '#191618');
+      bgGrad.addColorStop(1, '#0e1118');
+      emGrad.addColorStop(0, '#362313');
+      emGrad.addColorStop(0.55, '#1d130b');
+      emGrad.addColorStop(1, '#050404');
+    } else if (isPressBox) {
+      // Slightly cooler neutral studio/monitor light for press & analyst box
+      bgGrad.addColorStop(0, '#d8e6f7');
+      bgGrad.addColorStop(0.35, '#89a3bd');
+      bgGrad.addColorStop(1, '#263447');
+      emGrad.addColorStop(0, '#c6dcf6');
+      emGrad.addColorStop(0.45, '#597490');
+      emGrad.addColorStop(1, '#182433');
+    } else if (isBrightWarm) {
+      bgGrad.addColorStop(0, '#ffdeb0');
+      bgGrad.addColorStop(0.42, '#d18e47');
+      bgGrad.addColorStop(0.82, '#69401f');
+      bgGrad.addColorStop(1, '#2c1c12');
+      emGrad.addColorStop(0, '#ffd494');
+      emGrad.addColorStop(0.45, '#b67131');
+      emGrad.addColorStop(0.85, '#472811');
+      emGrad.addColorStop(1, '#1a0e07');
+    } else {
+      bgGrad.addColorStop(0, '#ecc38d');
+      bgGrad.addColorStop(0.48, '#9d6a36');
+      bgGrad.addColorStop(1, '#2e1e12');
+      emGrad.addColorStop(0, '#e3ad6d');
+      emGrad.addColorStop(0.5, '#7e4e23');
+      emGrad.addColorStop(1, '#1b1109');
+    }
+
+    aCtx.fillStyle = bgGrad;
+    aCtx.fillRect(x0 + 5, 10, bayW - 10, H - 20);
+    eCtx.fillStyle = emGrad;
+    eCtx.fillRect(x0 + 5, 10, bayW - 10, H - 20);
+
+    // Recessed ceiling tungsten downlight pools
+    for (let s = 0; s < 3; s++) {
+      const sx = x0 + 24 + s * ((bayW - 48) / 2);
+      const rg = aCtx.createRadialGradient(sx, 14, 2, sx, 20, 26);
+      rg.addColorStop(0, isPressBox ? 'rgba(225,242,255,0.85)' : 'rgba(255,235,195,0.9)');
+      rg.addColorStop(1, 'rgba(255,215,150,0)');
+      aCtx.fillStyle = rg;
+      aCtx.fillRect(sx - 28, 6, 56, 40);
+
+      const erg = eCtx.createRadialGradient(sx, 14, 2, sx, 18, 22);
+      erg.addColorStop(0, isPressBox ? 'rgba(215,235,255,0.92)' : 'rgba(255,222,165,0.92)');
+      erg.addColorStop(1, 'rgba(0,0,0,0)');
+      eCtx.fillStyle = erg;
+      eCtx.fillRect(sx - 26, 6, 52, 36);
+    }
+
+    // Subtle interior wall-mounted broadcast TV monitor inside select suites
+    if (!isDimmed && fastHash2d(b * 19, 77) > 0.35) {
+      const tvX = x0 + bayW * 0.62;
+      const tvY = 34;
+      aCtx.fillStyle = '#0e1624';
+      aCtx.fillRect(tvX - 16, tvY - 9, 32, 18);
+      aCtx.fillStyle = '#6db6f2';
+      aCtx.fillRect(tvX - 14, tvY - 7, 28, 14);
+      eCtx.fillStyle = '#4f9be0';
+      eCtx.fillRect(tvX - 14, tvY - 7, 28, 14);
+    }
+
+    // Softly blurred dark spectator silhouettes standing/leaning behind glass bar
+    const peopleCount = isDimmed ? 1 : 2 + Math.floor(fastHash2d(b * 7 + 3, 41) * 4);
+    for (let p = 0; p < peopleCount; p++) {
+      const px = x0 + 18 + fastHash2d(b * 31 + p * 7, 17) * (bayW - 36);
+      const headY = 58 + fastHash2d(b * 11 + p, 61) * 14;
+      const scale = 0.85 + fastHash2d(p * 17, b + 9) * 0.3;
+
+      for (const targetCtx of [aCtx, eCtx]) {
+        targetCtx.fillStyle = 'rgba(10, 12, 18, 0.82)';
+        // Blurred head silhouette
+        targetCtx.beginPath();
+        targetCtx.ellipse(px, headY, 6.2 * scale, 7.6 * scale, 0, 0, Math.PI * 2);
+        targetCtx.fill();
+        // Shoulders & torso leaning at rail
+        targetCtx.beginPath();
+        targetCtx.ellipse(px, headY + 26 * scale, 13.5 * scale, 22 * scale, 0, 0, Math.PI * 2);
+        targetCtx.fill();
+      }
+    }
+
+    // Lower parapet counter/bar rail inside glass
+    aCtx.fillStyle = 'rgba(16, 22, 32, 0.78)';
+    aCtx.fillRect(x0 + 4, H - 30, bayW - 8, 22);
+    eCtx.fillStyle = 'rgba(8, 10, 14, 0.9)';
+    eCtx.fillRect(x0 + 4, H - 30, bayW - 8, 22);
+
+    // Subtle cool diagonal floodlight reflection streaks across glass pane
+    aCtx.save();
+    aCtx.beginPath();
+    aCtx.rect(x0 + 5, 10, bayW - 10, H - 20);
+    aCtx.clip();
+    aCtx.fillStyle = 'rgba(182, 214, 248, 0.14)';
+    aCtx.beginPath();
+    aCtx.moveTo(x0 + bayW * 0.12, 10);
+    aCtx.lineTo(x0 + bayW * 0.28, 10);
+    aCtx.lineTo(x0 + bayW * 0.08, H - 10);
+    aCtx.lineTo(x0 - bayW * 0.04, H - 10);
+    aCtx.closePath();
+    aCtx.fill();
+    aCtx.restore();
+
+    // Vertical structural bay divider & slim mid aluminum mullion
+    aCtx.fillStyle = '#151c27';
+    aCtx.fillRect(x0, 0, 6, H);
+    aCtx.fillRect(x0 + bayW - 4, 0, 4, H);
+    aCtx.fillRect(x0 + bayW * 0.5 - 1.5, 8, 3, H - 16);
+
+    eCtx.fillStyle = '#000000';
+    eCtx.fillRect(x0, 0, 6, H);
+    eCtx.fillRect(x0 + bayW - 4, 0, 4, H);
+    eCtx.fillRect(x0 + bayW * 0.5 - 1.5, 8, 3, H - 16);
+  }
+
+  // Continuous top & bottom dark anodized aluminum window frame transoms
+  aCtx.fillStyle = '#111722';
+  aCtx.fillRect(0, 0, W, 10);
+  aCtx.fillRect(0, H - 10, W, 10);
+  aCtx.fillStyle = 'rgba(148, 163, 184, 0.22)';
+  aCtx.fillRect(0, 10, W, 1.5);
+  aCtx.fillRect(0, H - 11.5, W, 1.5);
+
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, W, 10);
+  eCtx.fillRect(0, H - 10, W, 10);
+
+  return { albedo, emissive };
+}
+
+let cachedSuiteTextures: {
+  map: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
+} | null = null;
+
+export function getHospitalitySuiteTextures(): {
+  map: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
+} {
+  if (cachedSuiteTextures) return cachedSuiteTextures;
+  const { albedo, emissive } = buildHospitalitySuiteCanvases();
+  const map = configureTexture(albedo, THREE.SRGBColorSpace, 8);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+  const emissiveMap = configureTexture(emissive, THREE.SRGBColorSpace, 8);
+  emissiveMap.wrapS = THREE.RepeatWrapping;
+  emissiveMap.wrapT = THREE.ClampToEdgeWrapping;
+  cachedSuiteTextures = { map, emissiveMap };
+  return cachedSuiteTextures;
+}
+
+/**
+ * Recessed players' tunnel sponsor step-and-repeat interior wall texture (512x256).
+ */
+export function createTunnelSponsorWallTexture(
+  homeCode: string,
+  awayCode: string,
+  accentHex: string
+): THREE.CanvasTexture {
+  const key = `tunnel_sponsor_512x256_v1_${homeCode}_${awayCode}_${accentHex}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 512;
+  const H = 256;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, '#0f1622');
+  grad.addColorStop(0.55, '#172132');
+  grad.addColorStop(1, '#0b1019');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle vertical acoustic slat ribs
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+  for (let x = 0; x < W; x += 24) {
+    ctx.fillRect(x, 0, 2, H);
+  }
+
+  // Accent pinstripe top & bottom
+  ctx.fillStyle = accentHex;
+  ctx.globalAlpha = 0.72;
+  ctx.fillRect(0, 18, W, 4);
+  ctx.fillRect(0, H - 22, W, 4);
+  ctx.globalAlpha = 1;
+
+  // Step-and-repeat understated club/league crests & labels
+  const labels = ['STOCKLEY PARK', `${homeCode} v ${awayCode}`, 'MATCHDAY LIVE', 'PREMIER VAR'];
+  ctx.font = '700 20px Inter, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  for (let row = 0; row < 3; row++) {
+    const ry = 66 + row * 62;
+    const shift = row % 2 === 1 ? 64 : 0;
+    for (let col = -1; col < 4; col++) {
+      const rx = col * 170 + shift;
+      const text = labels[(row + col + 4) % labels.length];
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.56)';
+      ctx.fillText(text, rx, ry);
+      ctx.fillStyle = accentHex;
+      ctx.globalAlpha = 0.55;
+      ctx.fillRect(rx - 44, ry + 14, 88, 2);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Overhead illuminated players' tunnel archway sign texture (512x96).
+ */
+export function createTunnelHeaderSignTexture(accentHex: string): THREE.CanvasTexture {
+  const key = `tunnel_header_512x96_v1_${accentHex}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const W = 512;
+  const H = 96;
+  const canvas = createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = configureTexture(canvas, THREE.SRGBColorSpace, 4);
+    textureCache.set(key, fallback);
+    return fallback;
+  }
+
+  ctx.fillStyle = '#070b12';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = accentHex;
+  ctx.fillRect(0, 0, W, 6);
+  ctx.fillRect(0, H - 6, W, 6);
+
+  // Subtle side chevrons
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.35)';
+  ctx.fillRect(26, 46, 36, 4);
+  ctx.fillRect(W - 62, 46, 36, 4);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '800 28px Inter, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText("PLAYERS' TUNNEL", W * 0.5, H * 0.44);
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 13px Inter, system-ui, sans-serif';
+  ctx.fillText('STOCKLEY PARK ARENA', W * 0.5, H * 0.76);
+
+  const tex = configureTexture(canvas, THREE.SRGBColorSpace, 8);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+
 
